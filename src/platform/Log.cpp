@@ -1,0 +1,387 @@
+#include "platform/Log.h"
+
+#include "platform/Mutex.h"
+#include "platform/RenderAPI.h"
+#include <cstdio>
+#include <cstdarg>
+#include <cstring>
+#include <mutex>
+
+#if PLATFORM_WII
+extern "C" void wiiPlatformLogWrite(const char* line);
+#endif
+
+#if PLATFORM_PS2
+// The log mutex is a function-local-lazy semaphore on purpose. A namespace
+// PlatformMutex is constructed during static initialization, before main() and
+// before the EE kernel is ready, and its CreateSema() can leave the first
+// lock() waiting forever. Logging at level 1 then hangs before the first frame
+// with a black screen. Creating the semaphore on first use (main() has already
+// called Ps2LibcLocks::initialize) avoids that; if CreateSema still fails the
+// lock degrades to unlocked, which is safe during single-threaded boot.
+class LogLock
+{
+public:
+    void lock()
+    {
+        if (sema_ < 0)
+        {
+            ee_sema_t semaphore{};
+            semaphore.init_count = 1;
+            semaphore.max_count = 1;
+            semaphore.option = 0;
+            sema_ = CreateSema(&semaphore);
+        }
+        if (sema_ >= 0)
+            WaitSema(sema_);
+    }
+
+    void unlock()
+    {
+        if (sema_ >= 0)
+            SignalSema(sema_);
+    }
+
+private:
+    int sema_ = -1;
+};
+#else
+using LogLock = PlatformMutex;
+#endif
+
+namespace
+{
+const char* levelName(McLog::Level level)
+{
+    switch (level)
+    {
+        case McLog::Level::Error:   return "E";
+        case McLog::Level::Warning: return "W";
+        case McLog::Level::Info:    return "I";
+        case McLog::Level::Debug:   return "D";
+        case McLog::Level::Trace:   return "T";
+    }
+    return "?";
+}
+
+#if MC_LOG_LEVEL > 0
+FILE* g_logFile = nullptr;
+alignas(64) char g_fileBuffer[8192];
+alignas(64) char g_earlyLog[16384];
+std::size_t g_earlyLogSize = 0;
+bool g_earlyLogTruncated = false;
+
+void appendEarly(const char* line)
+{
+#if defined(PS2_REMOTE_DEBUG) && PLATFORM_PS2
+    (void)line;
+    return;
+#else
+    if (!line || g_logFile)
+        return;
+
+    const std::size_t len = std::strlen(line);
+    const std::size_t room = sizeof(g_earlyLog) - g_earlyLogSize;
+    if (len <= room)
+    {
+        std::memcpy(g_earlyLog + g_earlyLogSize, line, len);
+        g_earlyLogSize += len;
+    }
+    else
+    {
+        g_earlyLogTruncated = true;
+    }
+#endif
+}
+
+bool g_syncWrites = MC_LOG_SYNC_WRITES != 0;
+char g_logPath[512] = {};
+int g_sinceCommit = 0;
+
+// The sink is shared by every thread that logs, and it was never locked.
+// Level 0 builds compile the MC_LOG macros out entirely, so the sink used to
+// be single-threaded by accident -- only the main thread ever reached these
+// functions, and the missing mutex was invisible. A level >= 1 multiplayer
+// session breaks that on 2026-10-05: the server-list ping logs "[3DS] TCP
+// connect" from its poller thread while the main thread writes its own
+// lines, and with sync=1/commit=1 every line runs fclose()+fopen() on the
+// one FILE*. Two threads interleaving fputs/fclose/fopen on the same FILE*
+// corrupt newlib's stream state and leave both loggers dead inside stdio:
+// the level-1 3DS build froze on the server list exactly there -- the last
+// line on the card was the poller's "TCP connect", no "connected"/"timed
+// out" ever followed (the poller's own next log line died in the same
+// broken sink), and the emulator log showed no CPU exception: a deadlock,
+// not a fault. Everything below that touches g_logFile/g_logPath/g_earlyLog
+// therefore runs under this mutex; the formatting in McLog::write happens
+// into stack buffers before it is taken. commitFile()/writeFile() are
+// private to this TU and expect the caller to hold it.
+//
+// Crash-handler note: CrashHandler_3ds reports through McLog::write too. A
+// thread that faults *while holding this mutex* makes the handler block on
+// it; that is accepted -- the unguarded sink froze every level-1 multiplayer
+// session at the first server ping, and a fault landing inside a log line
+// is far rarer than that.
+LogLock g_logMutex;
+
+// Reopen the file so the filesystem records what has been written.
+//
+// fflush() only pushes the FILE buffer down to write(), and on the consoles that
+// is where it stops being enough: usbhdfsd and libfat update the directory
+// entry -- including the file LENGTH -- when the file is closed, not on every
+// write. A run that hangs never closes anything, so the host sees a debug.log of
+// zero bytes no matter how much was flushed into it. That is the difference
+// between "the log is empty" and "the log was never written", and they look
+// identical from the PC.
+//
+// Closing and reopening in append mode commits the directory entry. It is not
+// free, so it is amortised over MC_LOG_COMMIT_EVERY lines, and forced for the
+// errors and warnings that matter most.
+void commitFile()
+{
+    if (!g_logFile || !g_logPath[0])
+        return;
+
+    std::fflush(g_logFile);
+    std::fclose(g_logFile);
+    g_sinceCommit = 0;
+
+    g_logFile = std::fopen(g_logPath, "a");
+    if (g_logFile)
+        std::setvbuf(g_logFile, g_fileBuffer, _IOFBF, sizeof(g_fileBuffer));
+}
+
+bool isHighFrequencyTrace(McLog::Level level, const char* category)
+{
+#if PLATFORM_PS2
+    return level == McLog::Level::Trace && category && std::strcmp(category, "frame") == 0;
+#else
+    (void)level;
+    (void)category;
+    return false;
+#endif
+}
+
+bool shouldWriteConsole(McLog::Level level, const char* category)
+{
+#if PLATFORM_3DS
+    // While the dual-screen UI owns the bottom LCD, stdout lands in that
+    // panel's framebuffer and every line is wiped by the next frame's
+    // transfer -- unreadable flicker over the menu. The file log keeps
+    // everything, and a dead frame transfers nothing, so main_3ds's direct
+    // crash printf still reaches the screen.
+    if (renderBottomPanelOwned())
+        return false;
+#endif
+#if PLATFORM_PS2 && !defined(PS2_REMOTE_DEBUG)
+    // Normal PS2 builds: stdout is the SIF console, which is not usable this
+    // early in boot. Logging every line there before the IOP/stdio services
+    // are up can block the EE before the first frame. Keep the file/early-log
+    // sink only; PS2_REMOTE_DEBUG still uses stdout because ps2link owns it.
+    (void)level;
+    (void)category;
+    return false;
+#elif defined(PS2_REMOTE_DEBUG) && PLATFORM_PS2
+    return !isHighFrequencyTrace(level, category);
+#else
+    (void)level;
+    (void)category;
+    return true;
+#endif
+}
+
+void writeFile(const char* line, McLog::Level level, const char* category)
+{
+    if (!g_logFile || !line)
+        return;
+
+    std::fputs(line, g_logFile);
+#if PLATFORM_PSP
+    std::fflush(g_logFile);
+#endif
+
+    const bool urgent = level == McLog::Level::Error || level == McLog::Level::Warning;
+    if (urgent)
+    {
+        commitFile();
+        return;
+    }
+
+    if (!g_syncWrites || isHighFrequencyTrace(level, category))
+        return;
+
+    if (++g_sinceCommit >= MC_LOG_COMMIT_EVERY)
+        commitFile();
+}
+#endif
+}
+
+bool McLog::openSessionFile(const char* directory)
+{
+#if MC_LOG_LEVEL > 0
+    std::lock_guard<LogLock> guard(g_logMutex);
+#if defined(PS2_REMOTE_DEBUG) && PLATFORM_PS2
+    (void)directory;
+    g_earlyLogSize = 0;
+    g_earlyLogTruncated = false;
+    g_syncWrites = false;
+    std::fprintf(stdout,
+                 "[MC][I][log] PS2 remote stdout-only level=%d build=%s %s\n",
+                 (int)MC_LOG_LEVEL, __DATE__, __TIME__);
+    std::fflush(stdout);
+    return true;
+#endif
+    if (g_logFile)
+        return true;
+    if (!directory || !*directory)
+        return false;
+
+    char path[512];
+    const std::size_t len = std::strlen(directory);
+    const bool hasSeparator = len > 0 && (directory[len - 1] == '/' || directory[len - 1] == '\\' || directory[len - 1] == ':');
+    std::snprintf(path, sizeof(path), hasSeparator ? "%sdebug.log" : "%s/debug.log", directory);
+
+    FILE* file = std::fopen(path, "w");
+    if (!file)
+        return false;
+
+    g_logFile = file;
+    std::setvbuf(g_logFile, g_fileBuffer, _IOFBF, sizeof(g_fileBuffer));
+    // Retained so commitFile() can reopen the same file in append mode.
+    std::snprintf(g_logPath, sizeof(g_logPath), "%s", path);
+    g_sinceCommit = 0;
+
+    if (g_earlyLogSize > 0)
+        std::fwrite(g_earlyLog, 1, g_earlyLogSize, g_logFile);
+    if (g_earlyLogTruncated)
+        std::fputs("[MC][W][log] early log buffer was truncated\n", g_logFile);
+
+    g_earlyLogSize = 0;
+    g_earlyLogTruncated = false;
+
+    // Record the sink's own configuration first. Reading a truncated log is
+    // guesswork without knowing which level was compiled in and whether the
+    // tail can be trusted to be complete.
+    //
+    // build/commit are here to answer a question that costs a whole test cycle
+    // otherwise: is the ELF on the card actually the one that was just built?
+    // Nothing else in the log distinguishes them -- console boots are
+    // deterministic enough (the splash line included, since Random() is seeded
+    // from a clock that does not advance on this hardware) that two runs of
+    // different binaries can produce byte-identical output up to the point
+    // where they diverge. __DATE__/__TIME__ are this file's compile time, so
+    // they move whenever Log.h or Log.cpp changes; commit prints
+    // MC_LOG_COMMIT_EVERY, which is what decides how many trailing lines a hang
+    // may swallow and therefore how far the last line can be trusted.
+    char opened[640];
+    std::snprintf(opened, sizeof(opened),
+                  "[MC][I][log] file=%s level=%d sync=%d commit=%d build=%s %s\n",
+                  path, (int)MC_LOG_LEVEL, g_syncWrites ? 1 : 0,
+                  (int)MC_LOG_COMMIT_EVERY, __DATE__, __TIME__);
+    std::fputs(opened, g_logFile);
+    std::fflush(g_logFile);
+    // Commit straight away: a debug.log that exists with this one line in it
+    // proves the sink reached the device, which is the first thing to rule out
+    // when a run produces no diagnostics at all.
+    if (g_syncWrites)
+        commitFile();
+
+#if PLATFORM_WII
+    wiiPlatformLogWrite(opened);
+#else
+    std::fputs(opened, stdout);
+    std::fflush(stdout);
+#endif
+    return true;
+#else
+    (void)directory;
+    return false;
+#endif
+}
+
+void McLog::flush()
+{
+#if MC_LOG_LEVEL > 0
+    std::lock_guard<LogLock> guard(g_logMutex);
+    if (g_logFile)
+        commitFile();
+#endif
+}
+
+void McLog::setSyncWrites(bool enabled)
+{
+#if MC_LOG_LEVEL > 0
+    std::lock_guard<LogLock> guard(g_logMutex);
+    g_syncWrites = enabled;
+    if (enabled && g_logFile)
+        std::fflush(g_logFile);
+#else
+    (void)enabled;
+#endif
+}
+
+bool McLog::syncWrites()
+{
+#if MC_LOG_LEVEL > 0
+    std::lock_guard<LogLock> guard(g_logMutex);
+    return g_syncWrites;
+#else
+    return false;
+#endif
+}
+
+void McLog::resetPlatformLog()
+{
+#if MC_LOG_LEVEL > 0
+    std::lock_guard<LogLock> guard(g_logMutex);
+    if (g_logFile)
+    {
+        std::fflush(g_logFile);
+        std::fclose(g_logFile);
+        g_logFile = nullptr;
+    }
+    g_logPath[0] = '\0';
+    g_sinceCommit = 0;
+    g_earlyLogSize = 0;
+    g_earlyLogTruncated = false;
+#endif
+}
+
+void McLog::write(Level level, const char* category, const char* fmt, ...)
+{
+#if MC_LOG_LEVEL > 0
+    char message[768];
+    va_list ap;
+    va_start(ap, fmt);
+    ::vsnprintf(message, sizeof(message), fmt, ap);
+    va_end(ap);
+
+    const char* safeCategory = category ? category : "game";
+    char line[896];
+    ::snprintf(line, sizeof(line), "[MC][%s][%s] %s", levelName(level), safeCategory, message);
+
+    // One lock covers both shared FILE* streams -- the debug.log sink (with
+    // its commitFile() close/reopen cycles) and stdout -- so no other thread
+    // can mutate the stream underneath this sequence. The pure getters used
+    // below (shouldWriteConsole -> renderBottomPanelOwned) take no locks and
+    // log nothing, so the guard cannot recurse or deadlock.
+    std::lock_guard<LogLock> guard(g_logMutex);
+    if (g_logFile)
+        writeFile(line, level, safeCategory);
+    else
+        appendEarly(line);
+
+#if PLATFORM_WII
+    wiiPlatformLogWrite(line);
+#else
+    if (shouldWriteConsole(level, safeCategory))
+    {
+        ::fputs(line, stdout);
+        ::fflush(stdout);
+    }
+#endif
+#else
+    (void)level;
+    (void)category;
+    (void)fmt;
+#endif
+}

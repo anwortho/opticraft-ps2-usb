@@ -1,0 +1,286 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 21,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "gcc-debug",
+      "displayName": "GCC Debug (MinGW-w64)",
+      "description": "Build OptiCraft Heritage with gcc/g++ from PATH using Ninja.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/gcc-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_COMPILER": "gcc",
+        "CMAKE_CXX_COMPILER": "g++",
+        "MC_LOG_LEVEL": "2"
+      }
+    },
+    {
+      "name": "gcc-release",
+      "displayName": "GCC Release (MinGW-w64)",
+      "description": "Optimized OptiCraft Heritage build with gcc/g++ from PATH using Ninja.",
+      "inherits": "gcc-debug",
+      "binaryDir": "${sourceDir}/build/gcc-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "MC_LOG_LEVEL": "2"
+      }
+    },
+    {
+      "name": "gcc32-debug",
+      "displayName": "GCC 32-bit Debug (MinGW-w64)",
+      "description": "32-bit OptiCraft Heritage build using the MinGW-w64 toolchain provided through PATH.",
+      "inherits": "gcc-debug",
+      "binaryDir": "${sourceDir}/build/gcc32-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_COMPILER": "gcc.exe",
+        "CMAKE_CXX_COMPILER": "g++.exe",
+        "CMAKE_C_FLAGS": "-m32 -msse2 -mfpmath=sse",
+        "CMAKE_CXX_FLAGS": "-m32 -msse2 -mfpmath=sse",
+        "CMAKE_EXE_LINKER_FLAGS": "-m32",
+        "CMAKE_SHARED_LINKER_FLAGS": "-m32",
+        "CMAKE_MODULE_LINKER_FLAGS": "-m32"
+      }
+    },
+    {
+      "name": "gcc32-release",
+      "displayName": "GCC 32-bit Release (MinGW-w64)",
+      "description": "Optimized 32-bit OptiCraft Heritage build using the 32-bit MinGW-w64 toolchain from PATH.",
+      "inherits": "gcc32-debug",
+      "binaryDir": "${sourceDir}/build/gcc32-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "gcc32-legacy-release",
+      "displayName": "GCC 32-bit Legacy Release (MinGW-w64)",
+      "description": "Low-end 32-bit PC build for SSE2-class CPUs and legacy OpenGL hardware.",
+      "inherits": "gcc32-release",
+      "binaryDir": "${sourceDir}/build/gcc32-legacy-release",
+      "cacheVariables": {
+        "PC_LEGACY_BUILD": "OFF",
+        "OPTICRAFT_ENABLE_LTO": "OFF",
+        "MC_LOG_LEVEL": "0"
+      }
+    },
+    {
+      "name": "ps2-release",
+      "displayName": "PS2 Release (mips64r5900el / EE)",
+      "description": "PlayStation 2 EE build via the bundled ps2dev toolchain. Assets are read from data/ on the pendrive at runtime; stage them with the ps2-data target.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/ps2-release",
+      "toolchainFile": "${sourceDir}/cmake/ps2_toolchain.cmake",
+      "environment": {
+        "PS2DEV": "${sourceDir}/psdevwindows",
+        "PS2SDK": "${sourceDir}/psdevwindows/ps2sdk",
+        "PATH": "${sourceDir}/psdevwindows/ee/bin;${sourceDir}/psdevwindows/ps2sdk/bin;${sourceDir}/psdevwindows/bin;$penv{PATH}"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "PLATFORM": "PS2",
+        "PS2_ENABLE_SOUND": "ON",
+        "PS2_ENABLE_VU1_TERRAIN": "ON",
+        "CMAKE_TRY_COMPILE_TARGET_TYPE": "STATIC_LIBRARY",
+        "MC_LOG_LEVEL": "0"
+      }
+    },
+    {
+      "name": "ps2-debug",
+      "displayName": "PS2 Debug (mips64r5900el / EE)",
+      "description": "Debug PlayStation 2 EE build via the bundled ps2dev toolchain.",
+      "inherits": "ps2-release",
+      "binaryDir": "${sourceDir}/build/ps2-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "ps2-perf",
+      "displayName": "PS2 Performance Harness",
+      "description": "Automatic tutorial boot, no save prompt, uncapped FPS and render-distance sweep with [PERF] logging.",
+      "inherits": "ps2-release",
+      "binaryDir": "${sourceDir}/build/ps2-perf",
+      "cacheVariables": {
+        "MC_LOG_LEVEL": "1",
+        "PS2_PERF_HARNESS": "ON"
+      }
+    },
+    {
+      "name": "wii-release",
+      "displayName": "Wii Release (powerpc-eabi / Broadway)",
+      "description": "Nintendo Wii full-game Release build via devkitPPC + libogc. Set DEVKITPRO if not installed at C:/devkitPro.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/wii-release",
+      "toolchainFile": "${sourceDir}/cmake/wii_toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "PLATFORM": "WII",
+        "WII_BRINGUP": "OFF",
+        "WII_ENABLE_SOUND": "ON",
+        "WII_ENABLE_NETWORK": "ON"
+      }
+    },
+    {
+      "name": "wii-debug",
+      "displayName": "Wii Debug (powerpc-eabi / Broadway)",
+      "description": "Debug Nintendo Wii full-game build via devkitPPC + libogc.",
+      "inherits": "wii-release",
+      "binaryDir": "${sourceDir}/build/wii-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "wii-bringup",
+      "displayName": "Wii Bring-up (powerpc-eabi / Broadway)",
+      "description": "Minimal devkitPPC/libogc toolchain and hardware smoke test.",
+      "inherits": "wii-release",
+      "binaryDir": "${sourceDir}/build/wii-bringup",
+      "cacheVariables": {
+        "WII_BRINGUP": "ON"
+      }
+    },
+    {
+      "name": "3ds-release",
+      "displayName": "3DS Release (arm-none-eabi / ARM11)",
+      "description": "Nintendo 3DS full-game Release build via devkitARM + libctru + citro3d. Set DEVKITPRO if not installed at C:/devkitPro.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/3ds-release",
+      "toolchainFile": "${sourceDir}/cmake/3ds_toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "PLATFORM": "3DS",
+        "3DS_BRINGUP": "OFF",
+        "3DS_ENABLE_SOUND": "ON",
+        "3DS_ENABLE_NETWORK": "ON",
+        "CMAKE_TRY_COMPILE_TARGET_TYPE": "STATIC_LIBRARY",
+        "MC_LOG_LEVEL": "0"
+      }
+    },
+    {
+      "name": "3ds-debug",
+      "displayName": "3DS Debug (arm-none-eabi / ARM11)",
+      "description": "Debug Nintendo 3DS full-game build via devkitARM + libctru.",
+      "inherits": "3ds-release",
+      "binaryDir": "${sourceDir}/build/3ds-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "3ds-bringup",
+      "displayName": "3DS Bring-up (arm-none-eabi / ARM11)",
+      "description": "Minimal devkitARM/libctru toolchain and hardware smoke test.",
+      "inherits": "3ds-release",
+      "binaryDir": "${sourceDir}/build/3ds-bringup",
+      "cacheVariables": {
+        "3DS_BRINGUP": "ON"
+      }
+    },
+    {
+      "name": "ps2-usb-aoa-release",
+      "displayName": "PS2 USB AOA Bridge Release (Redmi 13C / Android)",
+      "description": "PlayStation 2 Release build routing game networking over a regular USB data cable to the Android AOA Bridge companion app.",
+      "inherits": "ps2-release",
+      "binaryDir": "${sourceDir}/build/ps2-usb-aoa-release",
+      "cacheVariables": {
+        "PS2_ENABLE_NETWORK": "ON",
+        "PS2_USB_AOA_BRIDGE": "ON",
+        "PS2_ENABLE_SOUND": "ON",
+        "MC_LOG_LEVEL": "1"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "gcc-debug",
+      "displayName": "Build GCC Debug",
+      "configurePreset": "gcc-debug",
+      "jobs": 0
+    },
+    {
+      "name": "gcc-release",
+      "displayName": "Build GCC Release",
+      "configurePreset": "gcc-release",
+      "jobs": 0
+    },
+    {
+      "name": "gcc32-debug",
+      "displayName": "Build GCC 32-bit Debug",
+      "configurePreset": "gcc32-debug",
+      "jobs": 0
+    },
+    {
+      "name": "gcc32-release",
+      "displayName": "Build GCC 32-bit Release",
+      "configurePreset": "gcc32-release",
+      "jobs": 0
+    },
+    {
+      "name": "gcc32-legacy-release",
+      "displayName": "Build GCC 32-bit Legacy Release",
+      "configurePreset": "gcc32-legacy-release",
+      "jobs": 0
+    },
+    {
+      "name": "ps2-release",
+      "displayName": "Build PS2 Release",
+      "configurePreset": "ps2-release",
+      "jobs": 0
+    },
+    {
+      "name": "ps2-debug",
+      "displayName": "Build PS2 Debug",
+      "configurePreset": "ps2-debug",
+      "jobs": 0
+    },
+    {
+      "name": "ps2-perf",
+      "displayName": "Build PS2 Performance Harness",
+      "configurePreset": "ps2-perf",
+      "jobs": 0
+    },
+    {
+      "name": "wii-release",
+      "displayName": "Build Wii Release",
+      "configurePreset": "wii-release",
+      "jobs": 0
+    },
+    {
+      "name": "wii-debug",
+      "displayName": "Build Wii Debug",
+      "configurePreset": "wii-debug",
+      "jobs": 0
+    },
+    {
+      "name": "wii-bringup",
+      "displayName": "Build Wii Bring-up",
+      "configurePreset": "wii-bringup",
+      "jobs": 0
+    },
+    {
+      "name": "3ds-release",
+      "displayName": "Build 3DS Release",
+      "configurePreset": "3ds-release",
+      "jobs": 0
+    },
+    {
+      "name": "3ds-debug",
+      "displayName": "Build 3DS Debug",
+      "configurePreset": "3ds-debug",
+      "jobs": 0
+    },
+    {
+      "name": "3ds-bringup",
+      "displayName": "Build 3DS Bring-up",
+      "configurePreset": "3ds-bringup",
+      "jobs": 0
+    }
+  ]
+}

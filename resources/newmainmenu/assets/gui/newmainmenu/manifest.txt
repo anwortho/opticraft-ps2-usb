@@ -1,0 +1,16 @@
+icons.png: 512x64, five 96x64 slots; 64x64 visual cells at x=16,112,208,304,400
+icon 0: source columns 37..365
+icon 1: source columns 421..828
+icon 2: source columns 866..1203
+icon 3: source columns 1271..1689
+icon 4: source columns 1706..2020
+tabbar.png: 24x24, border 4
+tab_selected.png: 24x24, border 4
+player_card.png: 24x24, border 4
+player_card_focus.png: 24x24, border 4 (green focus frame)
+play_panel.png: 32x32, border 5
+button_play.png: 24x24, border 4
+button_exit.png: 24x24, border 4
+arrow_down.png: 12x8, no nine-slice
+welcome_panel.png: 24x24, border 4
+welcome_blocks.png / welcome_copper.png / welcome_netherite.png: modal art

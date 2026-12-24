@@ -1,0 +1,65 @@
+name: Build PS2 USB AOA + Android APK
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build-ps2:
+    name: Build PS2 (usb_aoa.irx + OptiCraft.elf)
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/ps2dev/ps2dev:latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: apk add --no-cache cmake ninja make bash python3
+
+      - name: Build usb_aoa.irx and OptiCraft.elf
+        run: |
+          export PS2DEV="${PS2DEV:-/usr/local/ps2dev}"
+          export PS2SDK="${PS2SDK:-$PS2DEV/ps2sdk}"
+          export GSKIT="${GSKIT:-$PS2DEV/gsKit}"
+          export PATH="$PATH:$PS2DEV/bin:$PS2DEV/ee/bin:$PS2DEV/iop/bin:$PS2DEV/dvp/bin:$PS2SDK/bin"
+          chmod +x tools/build_ps2_usb_aoa.sh
+          ./tools/build_ps2_usb_aoa.sh
+
+      - name: Upload PS2 build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ps2-usb-aoa-build
+          path: |
+            ps2_aoa_irx/usb_aoa.irx
+            bin/ps2/usb/MCBETA/OptiCraft.elf
+            bin/ps2/usb/MCBETA/data/irx/
+
+  build-android:
+    name: Build Android Bridge APK (Redmi 13C)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Debug APK
+        working-directory: android_usb_bridge
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-redmi13c-apk
+          path: android_usb_bridge/app/build/outputs/apk/debug/app-debug.apk

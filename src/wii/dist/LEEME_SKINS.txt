@@ -1,0 +1,15 @@
+SKINS / SKINS PERSONALIZADOS
+
+ESPANOL
+- Copia aqui archivos PNG de 64x32 o 64x64 pixeles.
+- Los skins PNG de la carpeta skins de PS2 tambien sirven.
+- El juego genera automaticamente los archivos _32.png y _Front.png.
+- Los skins aparecen en el menu de skins, seccion Custom Skins.
+- Se permiten nombres con espacios o guiones.
+
+ENGLISH
+- Copy 64x32 or 64x64 PNG files here.
+- PNG skins from the PS2 skins folder also work.
+- The game generates the _32.png and _Front.png companions automatically.
+- Skins appear under Custom Skins in the skin menu.
+- Names with spaces or dashes are allowed.

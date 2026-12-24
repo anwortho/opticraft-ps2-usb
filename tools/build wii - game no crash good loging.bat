@@ -1,0 +1,2 @@
+cd /d "%~dp0\.."
+"tools\build wii.bat" game -DWII_LOG_LEVEL=2 -DWII_OOM_ERROR_SCREEN=ON -DWII_ENABLE_NETWORK=ON

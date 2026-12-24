@@ -1,0 +1,144 @@
+# GitFlic CI/CD Pipeline configuration for OptiCraft Heritage Edition
+# Equivalence to GitHub Actions workflows (build.yml & psp.yml)
+# Generates downloadable build artifacts in GitFlic CI/CD interface.
+
+stages:
+  - build
+
+# ── PlayStation 2 ─────────────────────────────────────────────────────────────
+build-ps2:
+  stage: build
+  image: ps2dev/ps2dev:latest
+  variables:
+    PS2DEV: /usr/local/ps2dev
+    PS2SDK: /usr/local/ps2dev/ps2sdk
+    PATH: /usr/local/ps2dev/ee/bin:/usr/local/ps2dev/ps2sdk/bin:/usr/local/ps2dev/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+  before_script:
+    - which ninja >/dev/null 2>&1 || (apt-get update && apt-get install -y ninja-build) || true
+  script:
+    - cmake -B build/ps2-release -G Ninja
+        -DCMAKE_TOOLCHAIN_FILE=cmake/ps2_toolchain.cmake
+        -DCMAKE_BUILD_TYPE=Release
+        -DCMAKE_MAKE_PROGRAM=ninja
+        -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY
+        -DPLATFORM=PS2
+        -DPS2_ENABLE_SOUND=ON
+        -DPS2_ENABLE_PERSPECTIVE_TEXTURES=ON
+        -DPS2_RENDER_STATS=OFF
+        -DPS2_ENABLE_VU1_TERRAIN=ON
+        -DMC_LOG_LEVEL=0
+    - cmake --build build/ps2-release --parallel
+    - mkdir -p dist
+    - cp bin/ps2/usb/MCBETA/OptiCraft.elf dist/OptiCraft-ps2.elf
+    - tar -C dist -czf OptiCraft-ps2.tar.gz OptiCraft-ps2.elf
+  artifacts:
+    paths:
+      - OptiCraft-ps2.tar.gz
+      - dist/OptiCraft-ps2.elf
+      - bin/ps2/usb/MCBETA/
+    expire_in: 1 month
+
+# ── PlayStation Portable (PSP) ────────────────────────────────────────────────
+build-psp:
+  stage: build
+  image: pspdev/pspdev:latest
+  variables:
+    PSPDEV: /usr/local/pspdev
+    PATH: /usr/local/pspdev/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+  before_script:
+    - which ninja >/dev/null 2>&1 || (apt-get update && apt-get install -y ninja-build) || true
+  script:
+    - bash ./build_psp.sh
+    - mkdir -p release/OptiCraft
+    - cp -f EBOOT.PBP release/OptiCraft/
+    - if [ -f assets.pak ]; then cp -f assets.pak release/OptiCraft/; fi
+  artifacts:
+    paths:
+      - release/
+    expire_in: 1 month
+
+# ── Nintendo Wii ──────────────────────────────────────────────────────────────
+build-wii:
+  stage: build
+  image: devkitpro/devkitppc:20260503
+  before_script:
+    - apt-get update && apt-get install -y git cmake ninja-build
+  script:
+    - cmake -B build/wii-release -G Ninja
+        -DCMAKE_TOOLCHAIN_FILE=cmake/wii_toolchain.cmake
+        -DCMAKE_BUILD_TYPE=Release
+        -DCMAKE_MAKE_PROGRAM=ninja
+        -DPLATFORM=WII
+        -DWII_BRINGUP=OFF
+        -DWII_ENABLE_SOUND=ON
+        -DWII_ENABLE_NETWORK=ON
+    - cmake --build build/wii-release --parallel
+    - mkdir -p dist
+    - cp bin/wii/OptiCraft.elf dist/OptiCraft-wii.elf
+    - if [ -f bin/wii/sd/apps/OptiCraft/boot.dol ]; then cp bin/wii/sd/apps/OptiCraft/boot.dol dist/; fi
+    - tar -C dist -czf OptiCraft-wii.tar.gz .
+  artifacts:
+    paths:
+      - OptiCraft-wii.tar.gz
+      - dist/
+    expire_in: 1 month
+
+# ── Nintendo 3DS ──────────────────────────────────────────────────────────────
+build-3ds:
+  stage: build
+  image: devkitpro/devkitarm:20260610
+  before_script:
+    - apt-get update && apt-get install -y git cmake ninja-build pkg-config unzip curl
+    - DKP_PACMAN="$(command -v dkp-pacman || command -v pacman || true)"
+    - if [ -n "$DKP_PACMAN" ]; then "$DKP_PACMAN" -Sy --noconfirm --needed 3ds-curl; fi
+    - MAKEROM_VER=0.18.3
+    - curl -fsSL -o /tmp/makerom.zip "https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v${MAKEROM_VER}/makerom-v${MAKEROM_VER}-ubuntu_x86_64.zip"
+    - ( cd /tmp && unzip -qo makerom.zip && cp makerom /usr/local/bin/makerom && chmod +x /usr/local/bin/makerom )
+  script:
+    - cmake -B build/3ds-release -G Ninja
+        -DCMAKE_TOOLCHAIN_FILE=cmake/3ds_toolchain.cmake
+        -DCMAKE_BUILD_TYPE=Release
+        -DCMAKE_MAKE_PROGRAM=ninja
+        -DPLATFORM=3DS
+        -D3DS_BRINGUP=OFF
+        -D3DS_ENABLE_SOUND=ON
+        -D3DS_ENABLE_NETWORK=ON
+        -DMC_LOG_LEVEL=0
+    - cmake --build build/3ds-release --parallel
+    - mkdir -p dist
+    - cp bin/3ds/OptiCraft.elf dist/OptiCraft-3ds.elf
+    - if [ -f bin/3ds/OptiCraft.3dsx ]; then cp bin/3ds/OptiCraft.3dsx dist/; fi
+    - if [ -f bin/3ds/OptiCraft.smdh ]; then cp bin/3ds/OptiCraft.smdh dist/; fi
+    - makerom -v -f cia -o bin/3ds/OptiCraft.cia -target t -exefslogo -rsf resources/3ds_cia.rsf -elf bin/3ds/OptiCraft.elf -icon bin/3ds/OptiCraft.smdh -banner resources/3ds_banner.bnr -major 1 -minor 0 -micro 0 || true
+    - if [ -f bin/3ds/OptiCraft.cia ]; then cp bin/3ds/OptiCraft.cia dist/; fi
+    - tar -C dist -czf OptiCraft-3ds.tar.gz .
+  artifacts:
+    paths:
+      - OptiCraft-3ds.tar.gz
+      - dist/
+    expire_in: 1 month
+
+# ── Linux x64 Desktop ─────────────────────────────────────────────────────────
+build-linux-x64:
+  stage: build
+  image: ubuntu:24.04
+  before_script:
+    - apt-get update
+    - apt-get install -y git cmake ninja-build gcc g++ libgl-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxinerama-dev libxss-dev libxtst-dev libasound2-dev
+  script:
+    - cmake -B build/linux-x64 -G Ninja
+        -DCMAKE_C_COMPILER=gcc
+        -DCMAKE_CXX_COMPILER=g++
+        -DCMAKE_BUILD_TYPE=Release
+        -DCMAKE_MAKE_PROGRAM=ninja
+        -DMC_LOG_LEVEL=2
+        -DGLFW_BUILD_WAYLAND=OFF
+    - cmake --build build/linux-x64 --parallel
+    - mkdir -p dist
+    - cp bin/OptiCraft dist/OptiCraft-linux-x64 || cp bin/linux/OptiCraft dist/OptiCraft-linux-x64 || cp build/linux-x64/OptiCraft dist/OptiCraft-linux-x64 || true
+    - tar -C dist -czf OptiCraft-linux-x64.tar.gz .
+  artifacts:
+    paths:
+      - OptiCraft-linux-x64.tar.gz
+      - dist/
+    expire_in: 1 month

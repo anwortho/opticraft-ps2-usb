@@ -1,0 +1,252 @@
+============================================================
+OPTICRAFT HERITAGE EDITION - WII
+GUIA BASICA DE INSTALACION / BASIC INSTALLATION GUIDE
+Minecraft 1.2.5 C++ port
+Version: OCH WII 105.0
+============================================================
+
+Este port es una aplicacion de Homebrew Channel. No es una ISO,
+no es WBFS y no se carga desde USB Loader.
+
+This port is a Homebrew Channel application. It is not an ISO,
+not WBFS, and it is not launched from a USB loader.
+
+
+============================================================
+ESPANOL
+============================================================
+
+1. REQUISITOS
+------------------------------------------------------------
+- Wii con Homebrew Channel instalado, o Dolphin actualizado.
+- Tarjeta SD o unidad USB en FAT32.
+- La carpeta completa apps/OptiCraft. Copiar solo el DOL o ELF
+  no es suficiente.
+
+2. INSTALACION EN WII FISICA
+------------------------------------------------------------
+1) Copia la carpeta apps a la raiz de la SD o del USB:
+
+   sd:/apps/OptiCraft/
+   usb:/apps/OptiCraft/
+
+   La carpeta apps debe quedar directamente en la raiz. No la
+   metas dentro de otra carpeta.
+
+2) La estructura minima debe quedar asi:
+
+   apps/
+     OptiCraft/
+       boot.dol        (o boot.elf, segun el paquete)
+       assets.pak
+       data/
+       meta.xml
+       .minecraft/
+         skins/
+         texturepacks/
+
+3) Inserta la SD o el USB en la Wii, abre Homebrew Channel y
+   ejecuta OptiCraft.
+
+4) No renombres assets.pak ni la carpeta data. El juego lee los
+   recursos desde ahi.
+
+Si actualizas una version anterior, conserva la carpeta
+.minecraft. Ahi estan tus mundos, opciones, skins y packs. Reemplaza
+boot.dol, assets.pak y data/ por los de la version nueva.
+
+3. DOLPHIN
+------------------------------------------------------------
+1) Abre Config > Wii.
+2) Activa "Insert SD Card" y "Automatically Sync with Folder".
+3) En "SD Card Sync Folder" selecciona la carpeta que CONTIENE
+   apps/OptiCraft. Por ejemplo:
+
+   bin/wii/sd
+
+   No selecciones la carpeta apps si el juego esta en
+   apps/OptiCraft, porque la ruta dentro del emulador debe seguir
+   siendo sd:/apps/OptiCraft.
+
+4) Guarda la configuracion, inicia el juego y espera el arranque.
+
+4. TEXTURE PACKS
+------------------------------------------------------------
+Ruta en Wii:
+
+   sd:/apps/OptiCraft/.minecraft/texturepacks
+
+Ruta en USB:
+
+   usb:/apps/OptiCraft/.minecraft/texturepacks
+
+- Copia archivos .ochpack o .zip compatibles con este port.
+- Los packs .ochpack de PS2 tambien sirven. Copialos a esa carpeta.
+- No descomprimas el pack y no le cambies la extension.
+- El menu de texturas del juego los detecta al iniciar o al
+  recargar los recursos.
+
+5. SKINS
+------------------------------------------------------------
+Ruta en Wii:
+
+   sd:/apps/OptiCraft/.minecraft/skins
+
+Ruta en USB:
+
+   usb:/apps/OptiCraft/.minecraft/skins
+
+- Copia archivos PNG de 64x32 o 64x64 pixeles.
+- Los skins PNG de la carpeta skins de PS2 tambien sirven.
+- El juego genera automaticamente los archivos _32.png y
+  _Front.png cuando faltan.
+- Los skins personalizados aparecen en el menu de skins, dentro
+  de Custom Skins.
+- Se permiten nombres con espacios o guiones; el juego los limpia
+  automaticamente.
+
+6. ONLINE
+------------------------------------------------------------
+- Conecta la Wii a Internet por Wi-Fi o Ethernet.
+- El multijugador no incluye servidores predefinidos: agrega los tuyos
+  desde la pantalla de multijugador.
+- El multijugador es experimental. Para servidores Java, usa una
+  version compatible con este port.
+
+7. PROBLEMAS FRECUENTES
+------------------------------------------------------------
+- Pantalla negra o el juego no arranca: revisa que Dolphin este
+  sincronizando la carpeta correcta y que exista
+  apps/OptiCraft/data/assets/font.txt o assets.pak.
+- No aparece en Homebrew Channel: confirma que boot.dol (o
+  boot.elf), meta.xml y la carpeta data esten dentro de
+  apps/OptiCraft.
+- No aparecen texturas o skins: confirma la ruta .minecraft y que
+  los archivos tengan la extension correcta.
+- No borres ni edites assets.pak. Debe quedar identico al original.
+
+CREDITOS
+------------------------------------------------------------
+Port creado por OptiJuegos.
+Agradecimientos a attackishere por los guardados y la portada.
+https://optijuegos.net
+
+
+============================================================
+ENGLISH
+============================================================
+
+1. REQUIREMENTS
+------------------------------------------------------------
+- Wii with Homebrew Channel installed, or an up-to-date Dolphin.
+- FAT32 SD card or USB drive.
+- The complete apps/OptiCraft folder. Copying only the DOL or ELF
+  is not enough.
+
+2. PHYSICAL WII INSTALLATION
+------------------------------------------------------------
+1) Copy the apps folder to the root of the SD card or USB drive:
+
+   sd:/apps/OptiCraft/
+   usb:/apps/OptiCraft/
+
+   The apps folder must be directly in the root. Do not place it
+   inside another folder.
+
+2) The minimum layout must be:
+
+   apps/
+     OptiCraft/
+       boot.dol        (or boot.elf, depending on the package)
+       assets.pak
+       data/
+       meta.xml
+       .minecraft/
+         skins/
+         texturepacks/
+
+3) Insert the SD card or USB drive, open Homebrew Channel and
+   launch OptiCraft.
+
+4) Do not rename assets.pak or the data folder. The game reads its
+   resources from there.
+
+When updating from an older version, keep the .minecraft folder.
+It holds your worlds, options, skins and packs. Replace boot.dol,
+assets.pak and data/ with the new version.
+
+3. DOLPHIN
+------------------------------------------------------------
+1) Open Config > Wii.
+2) Enable "Insert SD Card" and "Automatically Sync with Folder".
+3) Set "SD Card Sync Folder" to the folder that CONTAINS
+   apps/OptiCraft. For example:
+
+   bin/wii/sd
+
+   Do not select the apps folder when the game is in
+   apps/OptiCraft, because the in-emulator path must remain
+   sd:/apps/OptiCraft.
+
+4) Save the settings, launch the game and wait for it to boot.
+
+4. TEXTURE PACKS
+------------------------------------------------------------
+Wii path:
+
+   sd:/apps/OptiCraft/.minecraft/texturepacks
+
+USB path:
+
+   usb:/apps/OptiCraft/.minecraft/texturepacks
+
+- Copy .ochpack or .zip files compatible with this port.
+- PS2 .ochpack packs also work. Copy them into that folder.
+- Do not extract the pack and do not change its extension.
+- The in-game texture pack menu detects them at startup or after
+  reloading resources.
+
+5. SKINS
+------------------------------------------------------------
+Wii path:
+
+   sd:/apps/OptiCraft/.minecraft/skins
+
+USB path:
+
+   usb:/apps/OptiCraft/.minecraft/skins
+
+- Copy 64x32 or 64x64 PNG files.
+- PNG skins from the PS2 skins folder also work.
+- The game generates the _32.png and _Front.png companions
+  automatically when they are missing.
+- Custom skins appear under Custom Skins in the skin menu.
+- Names with spaces or dashes are allowed; the game sanitizes them
+  automatically.
+
+6. ONLINE
+------------------------------------------------------------
+- Connect the Wii to the Internet over Wi-Fi or Ethernet.
+- Multiplayer ships with no predefined servers: add your own from the
+  multiplayer screen.
+- Multiplayer is experimental. For Java servers, use a version
+  compatible with this port.
+
+7. TROUBLESHOOTING
+------------------------------------------------------------
+- Black screen or the game does not boot: check that Dolphin is
+  syncing the correct folder and that
+  apps/OptiCraft/data/assets/font.txt or assets.pak exists.
+- The app does not appear in Homebrew Channel: make sure boot.dol
+  (or boot.elf), meta.xml and the data folder are inside
+  apps/OptiCraft.
+- Textures or skins are missing: check the .minecraft path and the
+  file extensions.
+- Do not delete or edit assets.pak. It must remain identical to the
+  original.
+
+CREDITS
+------------------------------------------------------------
+Port by OptiJuegos.
+Thanks to attackishere for the saves and the cover.
+https://optijuegos.net

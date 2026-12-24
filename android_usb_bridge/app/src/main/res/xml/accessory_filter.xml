@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Must match ps2_aoa_irx/usb_aoa.c g_aoaStrings -->
+    <usb-accessory
+        manufacturer="OptiCraft"
+        model="PS2-USB-Bridge"
+        version="1.0" />
+</resources>

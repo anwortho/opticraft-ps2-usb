@@ -1,0 +1,346 @@
+#include "net/minecraft/src/UiStrings.h"
+#include "GuiOptiCraftOptions.h"
+
+#include "EnumOptions.h"
+#include "EntityRenderer.h"
+#include "GameSettings.h"
+#include "GuiButton.h"
+#include "GuiSmallButton.h"
+#include "GuiDeadzoneSettings.h"
+#include "GuiPlayerSettings.h"
+#include "Minecraft.h"
+#include "ScaledResolution.h"
+#include "pc/lwjgl/Keyboard.h"
+#include "platform/PlatformConfig.h"
+#include "platform/PlatformUserSettings.h"
+#include "net/minecraft/src/legacy/LegacyUiPolicy.h"
+
+namespace
+{
+constexpr int_t BUTTON_DONE = 200;
+constexpr int_t BUTTON_ALTERNATIVE_CONTROLS = 201;
+constexpr int_t BUTTON_DEADZONE = 202;
+constexpr int_t BUTTON_ASPECT_RATIO = 203;
+constexpr int_t BUTTON_LEGACY_UI = 204;
+constexpr int_t BUTTON_LEGACY_LOOK = 205;
+// Opens GuiPlayerSettings; the offline name itself lives on that screen now.
+constexpr int_t BUTTON_PLAYER_SETTINGS = 206;
+constexpr int_t BUTTON_LEGACY_IN_GAME_GUI = 207;
+// The auto-jump toggle (see EntityPlayerSP::queueAutoJump): every platform.
+constexpr int_t BUTTON_AUTO_JUMP = 212;
+constexpr int_t BUTTON_ORIGINAL_LOGO = 216;
+// The toggle-sneak option (see GameSettings::toggleShift): every platform.
+constexpr int_t BUTTON_TOGGLE_SHIFT = 214;
+// Legacy Console corner player indicator ("Paper Doll"): PS2 only.
+constexpr int_t BUTTON_PAPER_DOLL = 217;
+
+#if defined(CTR_PLATFORM)
+// The face-button camera toggle (see DsInput.cpp): the option only exists
+// on the 3DS, where it remaps gameplay controls; on the other platforms the
+// diamond already has dedicated actions and the field is meaningless.
+constexpr int_t BUTTON_FACE_CAMERA = 209;
+// The 3DS dual-screen HUD options below it: the touch map slot and the
+// coordinates strip.
+constexpr int_t BUTTON_TOUCH_MAP = 210;
+constexpr int_t BUTTON_TOUCH_COORDS = 211;
+// The Pocket-Edition touch gestures toggle (see DsInput.cpp's pad gestures):
+// tap to place/swing, hold to break/use with the stylus. 3DS only. Shown as
+// "Touch Click"; the stored settings key stays pocketTouch so existing
+// options.txt files keep their value.
+constexpr int_t BUTTON_POCKET_TOUCH = 213;
+// The dual-screen HUD side swap (GameSettings::touchHudSwap): minimap to
+// the right edge, action buttons to the left (TouchHudLayout::swappedSides).
+// 3DS only, like the rest of this block.
+constexpr int_t BUTTON_TOUCH_HUD_SWAP = 215;
+#endif
+}
+
+GuiOptiCraftOptions::GuiOptiCraftOptions(GuiScreen *parent, GameSettings *options)
+	: parentScreen(parent), settings(options)
+{
+}
+
+void GuiOptiCraftOptions::initGui()
+{
+	controlList.clear();
+
+	int_t topY = height / 6 - 8;
+	if (topY < 18) topY = 18;
+
+	// The player identity (offline name + Microsoft account) has its own
+	// screen, reachable from here and from the multiplayer list.
+	controlList.push_back(new GuiButton(BUTTON_PLAYER_SETTINGS, width / 2 - 100, topY + 14,
+		uiText("Player Settings...")));
+
+	int_t by = topY + 40;
+	// Row 1: Legacy UI & Legacy Look
+	controlList.push_back(new GuiSmallButton(BUTTON_LEGACY_UI, width / 2 - 155, by,
+		legacyUiOptionLabel(settings->legacyUI)));
+	controlList.push_back(new GuiSmallButton(BUTTON_LEGACY_LOOK, width / 2 + 5, by,
+		uiText(
+#if PLATFORM_PS2
+        "Gamma: "
+#else
+        "Legacy Look: "
+#endif
+        ) + std::string(settings->legacyLook ? uiText("ON") : uiText("OFF"))));
+	by += 24;
+
+	// Row 2: Unified Legacy in-game GUI toggle (survival inventory, crafting,
+	// crafting table and creative inventory together).
+	controlList.push_back(new GuiSmallButton(BUTTON_LEGACY_IN_GAME_GUI, width / 2 - 155, by, 310, 20,
+		uiText("Legacy GUI: ") + std::string(settings->legacyInGameGui() ? uiText("ON") : uiText("OFF"))));
+	by += 24;
+
+	// Row 3: Auto Jump & Toggle Sneak, on every platform.
+	controlList.push_back(new GuiSmallButton(BUTTON_AUTO_JUMP, width / 2 - 155, by,
+		uiText("Auto Jump: ") + std::string(settings->autoJump ? uiText("ON") : uiText("OFF"))));
+	controlList.push_back(new GuiSmallButton(BUTTON_TOGGLE_SHIFT, width / 2 + 5, by,
+		uiText("Toggle Sneak: ") + std::string(settings->toggleShift ? uiText("ON") : uiText("OFF"))));
+	by += 24;
+
+#if defined(CTR_PLATFORM)
+	controlList.push_back(new GuiSmallButton(BUTTON_FACE_CAMERA, width / 2 - 155, by,
+		uiText("Face-Button Camera: ") + std::string(settings->faceButtonCamera ? uiText("ON") : uiText("OFF"))));
+	controlList.push_back(new GuiSmallButton(BUTTON_TOUCH_MAP, width / 2 + 5, by,
+		uiText("Touch Map: ") + std::string(settings->touchMap ? uiText("ON") : uiText("OFF"))));
+	by += 24;
+	controlList.push_back(new GuiSmallButton(BUTTON_TOUCH_COORDS, width / 2 - 155, by,
+		uiText("Touch Coords: ") + std::string(settings->touchCoords ? uiText("ON") : uiText("OFF"))));
+	controlList.push_back(new GuiSmallButton(BUTTON_POCKET_TOUCH, width / 2 + 5, by,
+		uiText("Touch Click: ") + std::string(settings->pocketTouch ? uiText("ON") : uiText("OFF"))));
+	by += 24;
+	// Swap Touch HUD goes alone on its row: the 3DS bottom panel's vertical
+	// budget (Done lands at ~216 of the 240px panel) has room for exactly
+	// one more 24px row.
+	controlList.push_back(new GuiSmallButton(BUTTON_TOUCH_HUD_SWAP, width / 2 - 155, by,
+		uiText("Swap Touch HUD: ") + std::string(settings->touchHudSwap ? uiText("ON") : uiText("OFF"))));
+	by += 24;
+#else
+#if PLATFORM_HAS_ASPECT_RATIO_OPTION
+	controlList.push_back(new GuiSmallButton(BUTTON_ASPECT_RATIO, width / 2 - 155, by,
+		settings->getKeyBinding(EnumOptions::ASPECT_RATIO)));
+#ifdef WII_PLATFORM
+	controlList.push_back(new GuiSmallButton(BUTTON_ALTERNATIVE_CONTROLS, width / 2 + 5, by,
+		uiText("Alt Controls: ") + std::string(settings->alternativeControllerLayout ? uiText("ON") : uiText("OFF"))));
+	by += 24;
+	controlList.push_back(new GuiSmallButton(BUTTON_ORIGINAL_LOGO, width / 2 - 155, by,
+		uiText("Original Logo: ") + std::string(settings->originalTitleLogo ? uiText("ON") : uiText("OFF"))));
+	controlList.push_back(new GuiSmallButton(BUTTON_DEADZONE, width / 2 + 5, by, uiText("Deadzone Settings...")));
+	by += 24;
+#elif PLATFORM_HAS_CONTROLLER_CALIBRATION
+	controlList.push_back(new GuiSmallButton(BUTTON_ORIGINAL_LOGO, width / 2 + 5, by,
+		uiText("Original Logo: ") + std::string(settings->originalTitleLogo ? uiText("ON") : uiText("OFF"))));
+	by += 24;
+	controlList.push_back(new GuiButton(BUTTON_DEADZONE, width / 2 - 100, by, uiText("Deadzone Settings...")));
+	by += 24;
+#else
+	controlList.push_back(new GuiSmallButton(BUTTON_ORIGINAL_LOGO, width / 2 + 5, by,
+		uiText("Original Logo: ") + std::string(settings->originalTitleLogo ? uiText("ON") : uiText("OFF"))));
+	by += 24;
+#endif
+#else
+#ifdef WII_PLATFORM
+	controlList.push_back(new GuiSmallButton(BUTTON_ALTERNATIVE_CONTROLS, width / 2 - 155, by,
+		uiText("Alt Controls: ") + std::string(settings->alternativeControllerLayout ? uiText("ON") : uiText("OFF"))));
+	controlList.push_back(new GuiSmallButton(BUTTON_ORIGINAL_LOGO, width / 2 + 5, by,
+		uiText("Original Logo: ") + std::string(settings->originalTitleLogo ? uiText("ON") : uiText("OFF"))));
+	by += 24;
+	controlList.push_back(new GuiButton(BUTTON_DEADZONE, width / 2 - 100, by, uiText("Deadzone Settings...")));
+	by += 24;
+#elif PLATFORM_HAS_CONTROLLER_CALIBRATION
+	controlList.push_back(new GuiSmallButton(BUTTON_ORIGINAL_LOGO, width / 2 - 155, by,
+		uiText("Original Logo: ") + std::string(settings->originalTitleLogo ? uiText("ON") : uiText("OFF"))));
+	controlList.push_back(new GuiSmallButton(BUTTON_DEADZONE, width / 2 + 5, by, uiText("Deadzone Settings...")));
+	by += 24;
+#else
+	controlList.push_back(new GuiSmallButton(BUTTON_ORIGINAL_LOGO, width / 2 - 155, by,
+		uiText("Original Logo: ") + std::string(settings->originalTitleLogo ? uiText("ON") : uiText("OFF"))));
+	by += 24;
+#endif
+#endif
+#endif
+
+#if defined(PS2_PLATFORM)
+	controlList.push_back(new GuiSmallButton(BUTTON_PAPER_DOLL, width / 2 - 155, by,
+		uiText("Paper Doll: ") + std::string(settings->paperDoll ? uiText("ON") : uiText("OFF"))));
+	by += 24;
+#endif
+
+	controlList.push_back(new GuiButton(BUTTON_DONE, width / 2 - 100, by + 4, uiText("Done")));
+}
+
+void GuiOptiCraftOptions::saveAndClose()
+{
+	settings->saveOptions();
+	mc->displayGuiScreen(parentScreen);
+}
+
+void GuiOptiCraftOptions::keyTyped(char_t c, int_t key)
+{
+	if (c == '\r' || key == lwjgl::Keyboard::KEY_RETURN)
+		saveAndClose();
+}
+
+void GuiOptiCraftOptions::actionPerformed(GuiButton *button)
+{
+	if (button == nullptr || !button->enabled)
+		return;
+	if (button->id == BUTTON_PLAYER_SETTINGS)
+	{
+		settings->saveOptions();
+		mc->displayGuiScreen(new GuiPlayerSettings(this, settings));
+		return;
+	}
+
+#if PLATFORM_HAS_ASPECT_RATIO_OPTION
+	if (button->id == BUTTON_ASPECT_RATIO)
+	{
+		settings->setOptionValue(EnumOptions::ASPECT_RATIO, 1);
+		ScaledResolution sr(settings, mc->displayWidth, mc->displayHeight);
+		setWorldAndResolution(mc, sr.getScaledWidth(), sr.getScaledHeight());
+		return;
+	}
+#endif
+	if (button->id == BUTTON_LEGACY_UI)
+	{
+		const int_t previousScale = settings->guiScale;
+		settings->setLegacyUiEnabled(!settings->legacyUI);
+		settings->saveOptions();
+		if (settings->guiScale != previousScale && mc != nullptr)
+		{
+			ScaledResolution sr(settings, mc->displayWidth, mc->displayHeight);
+			setWorldAndResolution(mc, sr.getScaledWidth(), sr.getScaledHeight());
+			return;
+		}
+		button->displayString = legacyUiOptionLabel(settings->legacyUI);
+		return;
+	}
+	if (button->id == BUTTON_LEGACY_LOOK)
+	{
+		settings->legacyLook = !settings->legacyLook;
+		button->displayString = uiText(
+#if PLATFORM_PS2
+        "Gamma: "
+#else
+        "Legacy Look: "
+#endif
+        ) + std::string(settings->legacyLook ? uiText("ON") : uiText("OFF"));
+		settings->saveOptions();
+		if (mc != nullptr && mc->entityRenderer != nullptr)
+			mc->entityRenderer->updateWorldLightLevels();
+		return;
+	}
+	if (button->id == BUTTON_LEGACY_IN_GAME_GUI)
+	{
+		settings->setLegacyInGameGui(!settings->legacyInGameGui());
+		button->displayString = uiText("Legacy GUI: ") +
+			std::string(settings->legacyInGameGui() ? uiText("ON") : uiText("OFF"));
+		settings->saveOptions();
+		return;
+	}
+	if (button->id == BUTTON_AUTO_JUMP)
+	{
+		settings->autoJump = !settings->autoJump;
+		button->displayString = uiText("Auto Jump: ") +
+			std::string(settings->autoJump ? uiText("ON") : uiText("OFF"));
+		settings->saveOptions();
+		return;
+	}
+	if (button->id == BUTTON_ORIGINAL_LOGO)
+	{
+		settings->originalTitleLogo = !settings->originalTitleLogo;
+		button->displayString = uiText("Original Logo: ") +
+			std::string(settings->originalTitleLogo ? uiText("ON") : uiText("OFF"));
+		settings->saveOptions();
+		return;
+	}
+	if (button->id == BUTTON_TOGGLE_SHIFT)
+	{
+		settings->toggleShift = !settings->toggleShift;
+		button->displayString = uiText("Toggle Sneak: ") +
+			std::string(settings->toggleShift ? uiText("ON") : uiText("OFF"));
+		settings->saveOptions();
+		return;
+	}
+#if defined(PS2_PLATFORM)
+	if (button->id == BUTTON_PAPER_DOLL)
+	{
+		settings->paperDoll = !settings->paperDoll;
+		button->displayString = uiText("Paper Doll: ") +
+			std::string(settings->paperDoll ? uiText("ON") : uiText("OFF"));
+		settings->saveOptions();
+		return;
+	}
+#endif
+#if defined(CTR_PLATFORM)
+	if (button->id == BUTTON_FACE_CAMERA)
+	{
+		settings->setFaceButtonCamera(!settings->faceButtonCamera);
+		button->displayString = uiText("Face-Button Camera: ") +
+			std::string(settings->faceButtonCamera ? uiText("ON") : uiText("OFF"));
+		return;
+	}
+	if (button->id == BUTTON_TOUCH_MAP)
+	{
+		settings->touchMap = !settings->touchMap;
+		button->displayString = uiText("Touch Map: ") +
+			std::string(settings->touchMap ? uiText("ON") : uiText("OFF"));
+		settings->saveOptions();
+		return;
+	}
+	if (button->id == BUTTON_TOUCH_COORDS)
+	{
+		settings->touchCoords = !settings->touchCoords;
+		button->displayString = uiText("Touch Coords: ") +
+			std::string(settings->touchCoords ? uiText("ON") : uiText("OFF"));
+		settings->saveOptions();
+		return;
+	}
+	if (button->id == BUTTON_POCKET_TOUCH)
+	{
+		settings->setPocketTouch(!settings->pocketTouch);
+		button->displayString = uiText("Touch Click: ") +
+			std::string(settings->pocketTouch ? uiText("ON") : uiText("OFF"));
+		return;
+	}
+	if (button->id == BUTTON_TOUCH_HUD_SWAP)
+	{
+		settings->touchHudSwap = !settings->touchHudSwap;
+		button->displayString = uiText("Swap Touch HUD: ") +
+			std::string(settings->touchHudSwap ? uiText("ON") : uiText("OFF"));
+		settings->saveOptions();
+		return;
+	}
+#endif
+#ifdef WII_PLATFORM
+	if (button->id == BUTTON_ALTERNATIVE_CONTROLS)
+	{
+		settings->alternativeControllerLayout = !settings->alternativeControllerLayout;
+		PlatformUserSettings::setAlternativeControls(settings->alternativeControllerLayout);
+		button->displayString = uiText("Alt Controls: ") +
+			std::string(settings->alternativeControllerLayout ? uiText("ON") : uiText("OFF"));
+		settings->saveOptions();
+		return;
+	}
+#endif
+#if PLATFORM_HAS_CONTROLLER_CALIBRATION
+	if (button->id == BUTTON_DEADZONE)
+	{
+		settings->saveOptions();
+		mc->displayGuiScreen(new GuiDeadzoneSettings(this, settings));
+		return;
+	}
+#endif
+	if (button->id == BUTTON_DONE)
+		saveAndClose();
+}
+
+void GuiOptiCraftOptions::drawScreen(int_t mouseX, int_t mouseY, float_t partialTick)
+{
+	drawDefaultBackground();
+	int_t topY = height / 6 - 8;
+	if (topY < 18) topY = 18;
+	drawCenteredString(fontRenderer, uiText("OptiCraft Options"), width / 2, topY - 12, 0xffffff);
+	GuiScreen::drawScreen(mouseX, mouseY, partialTick);
+}

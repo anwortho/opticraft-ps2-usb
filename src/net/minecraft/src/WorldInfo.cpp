@@ -1,0 +1,418 @@
+#include "WorldInfo.h"
+
+#include "EntityPlayer.h"
+#include "NBTTagCompound.h"
+#include "WorldType.h"
+#include "WorldSettings.h"
+#include "java/System.h"
+
+#include <algorithm>
+#if !defined(PS2_PLATFORM) && !defined(WII_PLATFORM) && !defined(CTR_PLATFORM) && !defined(PSP)
+#include <mutex>
+#endif
+
+namespace
+{
+constexpr long_t MAX_SANE_LAST_PLAYED_MS = 4102444800000LL; // 2100-01-01T00:00:00Z
+long_t g_maxObservedLastPlayed = 0;
+#if !defined(PS2_PLATFORM) && !defined(WII_PLATFORM) && !defined(CTR_PLATFORM) && !defined(PSP)
+std::mutex g_maxObservedLastPlayedMutex;
+#endif
+}
+
+WorldInfo::WorldInfo(NBTTagCompound *nbttagcompound)
+{
+	WorldType::initialize();
+	randomSeed = nbttagcompound->getLong("RandomSeed");
+	gameType = nbttagcompound->getInteger("GameType");
+	mapFeaturesEnabled = nbttagcompound->hasKey("MapFeatures") ? nbttagcompound->getBoolean("MapFeatures") : true;
+	// Pre-101 worlds never carry OCHNewFeatures. Even if an old level.dat was
+	// edited to contain NewFeatures=true, the missing marker keeps the feature
+	// locked off; old chunks and the new block IDs remain untouched.
+	newFeaturesEligible = nbttagcompound->hasKey("OCHNewFeatures") &&
+		nbttagcompound->getBoolean("OCHNewFeatures");
+	newFeaturesEnabled = newFeaturesEligible && nbttagcompound->hasKey("NewFeatures") &&
+		nbttagcompound->getBoolean("NewFeatures");
+	hardcore = nbttagcompound->getBoolean("hardcore");
+	terrainType = WorldType::DEFAULT;
+	if (nbttagcompound->hasKey("generatorName"))
+	{
+		terrainType = WorldType::parseWorldType(nbttagcompound->getString("generatorName"));
+		if (terrainType == nullptr)
+			terrainType = WorldType::DEFAULT;
+		else if (terrainType->func_48626_e())
+		{
+			const int_t generatorVersion = nbttagcompound->hasKey("generatorVersion")
+				? nbttagcompound->getInteger("generatorVersion")
+				: 0;
+			terrainType = terrainType->func_48629_a(generatorVersion);
+		}
+	}
+	spawnX = nbttagcompound->getInteger("SpawnX");
+	spawnY = nbttagcompound->getInteger("SpawnY");
+	spawnZ = nbttagcompound->getInteger("SpawnZ");
+	worldTime = nbttagcompound->getLong("Time");
+	lastTimePlayed = nbttagcompound->getLong("LastPlayed");
+	recordObservedLastPlayed(lastTimePlayed);
+	sizeOnDisk = nbttagcompound->getLong("SizeOnDisk");
+	levelName = nbttagcompound->getString("LevelName");
+	saveVersion = nbttagcompound->getInteger("version");
+	rainTime = nbttagcompound->getInteger("rainTime");
+	raining = nbttagcompound->getBoolean("raining");
+	thunderTime = nbttagcompound->getInteger("thunderTime");
+	thundering = nbttagcompound->getBoolean("thundering");
+	if (nbttagcompound->hasKey("worldSizeType"))
+	{
+		worldSizeType = nbttagcompound->getInteger("worldSizeType");
+		limitedWorld = (worldSizeType != 0);
+	}
+	else
+	{
+		limitedWorld = nbttagcompound->hasKey("limitedWorld") ? nbttagcompound->getBoolean("limitedWorld") : false;
+		worldSizeType = limitedWorld ? 1 : 0;
+	}
+	playerTag = nullptr;
+	player2Tag = nullptr;
+	dimension = 0;
+	if (nbttagcompound->hasKey("Player"))
+	{
+		NBTTagCompound *sourcePlayerTag = nbttagcompound->getCompoundTag("Player");
+		playerTag = static_cast<NBTTagCompound *>(sourcePlayerTag->copy());
+		dimension = playerTag->getInteger("Dimension");
+	}
+	if (nbttagcompound->hasKey("Player2"))
+	{
+		NBTTagCompound *sourcePlayer2Tag = nbttagcompound->getCompoundTag("Player2");
+		player2Tag = static_cast<NBTTagCompound *>(sourcePlayer2Tag->copy());
+	}
+}
+
+WorldInfo::WorldInfo(long_t l, const jstring &s)
+{
+	WorldType::initialize();
+	randomSeed = l;
+	terrainType = WorldType::DEFAULT;
+	levelName = s;
+	spawnX = 0;
+	spawnY = 0;
+	spawnZ = 0;
+	worldTime = 0;
+	lastTimePlayed = nextMonotonicLastPlayed(0);
+	sizeOnDisk = 0;
+	playerTag = nullptr;
+	player2Tag = nullptr;
+	dimension = 0;
+	saveVersion = 0;
+	gameType = 0;
+	mapFeaturesEnabled = true;
+	newFeaturesEnabled = false;
+	newFeaturesEligible = false;
+	hardcore = false;
+	raining = false;
+	rainTime = 0;
+	thundering = false;
+	thunderTime = 0;
+	limitedWorld = false;
+	worldSizeType = 0;
+}
+
+WorldInfo::WorldInfo(WorldSettings *settings, const jstring &s)
+{
+	WorldType::initialize();
+	randomSeed = settings != nullptr ? settings->getSeed() : 0;
+	terrainType = settings != nullptr && settings->getTerrainType() != nullptr ? settings->getTerrainType() : WorldType::DEFAULT;
+	gameType = settings != nullptr ? settings->getGameType() : 0;
+	mapFeaturesEnabled = settings == nullptr || settings->isMapFeaturesEnabled();
+	newFeaturesEligible = true;
+	newFeaturesEnabled = settings != nullptr && settings->isNewFeaturesEnabled();
+	hardcore = settings != nullptr && settings->getHardcoreEnabled();
+	worldSizeType = settings != nullptr ? settings->getWorldSizeType() : 0;
+	limitedWorld = (worldSizeType != 0);
+	levelName = s;
+	spawnX = 0;
+	spawnY = 0;
+	spawnZ = 0;
+	worldTime = 0;
+	lastTimePlayed = nextMonotonicLastPlayed(0);
+	sizeOnDisk = 0;
+	playerTag = nullptr;
+	player2Tag = nullptr;
+	dimension = 0;
+	saveVersion = 0;
+	raining = false;
+	rainTime = 0;
+	thundering = false;
+	thunderTime = 0;
+}
+
+WorldInfo::WorldInfo(WorldInfo *worldinfo)
+{
+	randomSeed = worldinfo->randomSeed;
+	terrainType = worldinfo->terrainType;
+	gameType = worldinfo->gameType;
+	mapFeaturesEnabled = worldinfo->mapFeaturesEnabled;
+	newFeaturesEnabled = worldinfo->newFeaturesEnabled;
+	newFeaturesEligible = worldinfo->newFeaturesEligible;
+	hardcore = worldinfo->hardcore;
+	limitedWorld = worldinfo->limitedWorld;
+	worldSizeType = worldinfo->worldSizeType;
+	spawnX = worldinfo->spawnX;
+	spawnY = worldinfo->spawnY;
+	spawnZ = worldinfo->spawnZ;
+	worldTime = worldinfo->worldTime;
+	lastTimePlayed = worldinfo->lastTimePlayed;
+	recordObservedLastPlayed(lastTimePlayed);
+	sizeOnDisk = worldinfo->sizeOnDisk;
+	playerTag = worldinfo->playerTag != nullptr
+		? static_cast<NBTTagCompound *>(worldinfo->playerTag->copy())
+		: nullptr;
+	player2Tag = worldinfo->player2Tag != nullptr
+		? static_cast<NBTTagCompound *>(worldinfo->player2Tag->copy())
+		: nullptr;
+	dimension = worldinfo->dimension;
+	levelName = worldinfo->levelName;
+	saveVersion = worldinfo->saveVersion;
+	rainTime = worldinfo->rainTime;
+	raining = worldinfo->raining;
+	thunderTime = worldinfo->thunderTime;
+	thundering = worldinfo->thundering;
+}
+
+WorldInfo::~WorldInfo()
+{
+	delete playerTag;
+	playerTag = nullptr;
+	delete player2Tag;
+	player2Tag = nullptr;
+}
+
+NBTTagCompound *WorldInfo::getNBTTagCompound()
+{
+	NBTTagCompound *nbttagcompound = new NBTTagCompound();
+	updateTagCompound(nbttagcompound, playerTag, player2Tag);
+	return nbttagcompound;
+}
+
+NBTTagCompound *WorldInfo::getNBTTagCompoundWithPlayer(const std::vector<EntityPlayer *> &list)
+{
+	NBTTagCompound *nbttagcompound = new NBTTagCompound();
+	EntityPlayer *entityplayer1 = nullptr;
+	EntityPlayer *entityplayer2 = nullptr;
+	NBTTagCompound *nbttagcompound1 = nullptr;
+	NBTTagCompound *nbttagcompound2 = nullptr;
+	for (EntityPlayer *p : list)
+	{
+		if (p == nullptr)
+			continue;
+		if (p->username == "Player 2")
+			entityplayer2 = p;
+		else if (entityplayer1 == nullptr)
+			entityplayer1 = p;
+	}
+
+	if (entityplayer1 != nullptr)
+	{
+		nbttagcompound1 = new NBTTagCompound();
+		entityplayer1->writeToNBT(nbttagcompound1);
+	}
+	if (entityplayer2 != nullptr)
+	{
+		nbttagcompound2 = new NBTTagCompound();
+		entityplayer2->writeToNBT(nbttagcompound2);
+	}
+	updateTagCompound(nbttagcompound, nbttagcompound1, nbttagcompound2);
+	return nbttagcompound;
+}
+
+NBTTagCompound *WorldInfo::getNBTTagCompoundWithPlayers(const std::vector<EntityPlayer *> &list)
+{
+	return getNBTTagCompoundWithPlayer(list);
+}
+
+void WorldInfo::updateTagCompound(NBTTagCompound *nbttagcompound, NBTTagCompound *nbttagcompound1, NBTTagCompound *nbttagcompound2)
+{
+	nbttagcompound->setLong("RandomSeed", randomSeed);
+	if (terrainType != nullptr)
+	{
+		nbttagcompound->setString("generatorName", terrainType->func_48628_a());
+		nbttagcompound->setInteger("generatorVersion", terrainType->getGeneratorVersion());
+	}
+	nbttagcompound->setInteger("GameType", gameType);
+	nbttagcompound->setBoolean("MapFeatures", mapFeaturesEnabled);
+	if (newFeaturesEligible)
+	{
+		// Written once at creation. A pre-101 world saved by this build stays
+		// ineligible because it never has this marker.
+		nbttagcompound->setBoolean("OCHNewFeatures", true);
+		nbttagcompound->setBoolean("NewFeatures", newFeaturesEnabled);
+	}
+	nbttagcompound->setInteger("SpawnX", spawnX);
+	nbttagcompound->setInteger("SpawnY", spawnY);
+	nbttagcompound->setInteger("SpawnZ", spawnZ);
+	nbttagcompound->setLong("Time", worldTime);
+	nbttagcompound->setLong("SizeOnDisk", sizeOnDisk);
+	lastTimePlayed = nextMonotonicLastPlayed(lastTimePlayed);
+	nbttagcompound->setLong("LastPlayed", lastTimePlayed);
+	nbttagcompound->setString("LevelName", levelName);
+	nbttagcompound->setInteger("version", saveVersion);
+	nbttagcompound->setInteger("rainTime", rainTime);
+	nbttagcompound->setBoolean("raining", raining);
+	nbttagcompound->setInteger("thunderTime", thunderTime);
+	nbttagcompound->setBoolean("thundering", thundering);
+	nbttagcompound->setBoolean("hardcore", hardcore);
+	nbttagcompound->setBoolean("limitedWorld", worldSizeType != 0);
+	nbttagcompound->setInteger("worldSizeType", worldSizeType);
+	if (nbttagcompound1 != nullptr)
+	{
+		if (nbttagcompound1 == playerTag)
+			nbttagcompound->setCompoundTag("Player", static_cast<NBTTagCompound *>(playerTag->copy()));
+		else
+			nbttagcompound->setCompoundTag("Player", nbttagcompound1);
+	}
+	else if (playerTag != nullptr)
+	{
+		nbttagcompound->setCompoundTag("Player", static_cast<NBTTagCompound *>(playerTag->copy()));
+	}
+
+	if (nbttagcompound2 != nullptr)
+	{
+		if (nbttagcompound2 == player2Tag)
+			nbttagcompound->setCompoundTag("Player2", static_cast<NBTTagCompound *>(player2Tag->copy()));
+		else
+		{
+			setPlayer2NBTTagCompound(static_cast<NBTTagCompound *>(nbttagcompound2->copy()));
+			nbttagcompound->setCompoundTag("Player2", nbttagcompound2);
+		}
+	}
+	else if (player2Tag != nullptr)
+	{
+		nbttagcompound->setCompoundTag("Player2", static_cast<NBTTagCompound *>(player2Tag->copy()));
+	}
+}
+
+long_t WorldInfo::getRandomSeed() { return randomSeed; }
+long_t WorldInfo::getSeed() { return randomSeed; }
+int_t WorldInfo::getSpawnX() { return spawnX; }
+int_t WorldInfo::getSpawnY() { return spawnY; }
+int_t WorldInfo::getSpawnZ() { return spawnZ; }
+long_t WorldInfo::getWorldTime() { return worldTime; }
+long_t WorldInfo::getSizeOnDisk() { return sizeOnDisk; }
+NBTTagCompound *WorldInfo::getPlayerNBTTagCompound() { return playerTag; }
+NBTTagCompound *WorldInfo::getPlayer2NBTTagCompound() { return player2Tag; }
+int_t WorldInfo::getDimension() { return dimension; }
+void WorldInfo::setSpawnX(int_t i) { spawnX = i; }
+void WorldInfo::setSpawnY(int_t i) { spawnY = i; }
+void WorldInfo::setSpawnZ(int_t i) { spawnZ = i; }
+void WorldInfo::setWorldTime(long_t l) { worldTime = l; }
+void WorldInfo::setSizeOnDisk(long_t l) { sizeOnDisk = l; }
+void WorldInfo::setPlayerNBTTagCompound(NBTTagCompound *nbttagcompound)
+{
+	if (playerTag == nbttagcompound)
+		return;
+	delete playerTag;
+	playerTag = nbttagcompound;
+}
+void WorldInfo::setPlayer2NBTTagCompound(NBTTagCompound *nbttagcompound)
+{
+	if (player2Tag == nbttagcompound)
+		return;
+	delete player2Tag;
+	player2Tag = nbttagcompound;
+}
+void WorldInfo::setSpawn(int_t i, int_t j, int_t k) { spawnX = i; spawnY = j; spawnZ = k; }
+void WorldInfo::setSpawnPosition(int_t i, int_t j, int_t k) { setSpawn(i, j, k); }
+jstring WorldInfo::getWorldName() { return levelName; }
+void WorldInfo::setWorldName(const jstring &s) { levelName = s; }
+int_t WorldInfo::getSaveVersion() { return saveVersion; }
+void WorldInfo::setSaveVersion(int_t i) { saveVersion = i; }
+long_t WorldInfo::getLastTimePlayed() { return lastTimePlayed; }
+
+void WorldInfo::setLastTimePlayed(long_t timestamp)
+{
+	lastTimePlayed = timestamp;
+	recordObservedLastPlayed(timestamp);
+}
+
+void WorldInfo::touchLastTimePlayed()
+{
+	lastTimePlayed = nextMonotonicLastPlayed(lastTimePlayed);
+}
+
+long_t WorldInfo::recordObservedLastPlayed(long_t timestamp)
+{
+#if !defined(PS2_PLATFORM) && !defined(WII_PLATFORM) && !defined(CTR_PLATFORM) && !defined(PSP)
+	std::lock_guard<std::mutex> lock(g_maxObservedLastPlayedMutex);
+#endif
+	if (timestamp > g_maxObservedLastPlayed && timestamp < MAX_SANE_LAST_PLAYED_MS)
+		g_maxObservedLastPlayed = timestamp;
+	return g_maxObservedLastPlayed;
+}
+
+long_t WorldInfo::getMaxObservedLastPlayed()
+{
+#if !defined(PS2_PLATFORM) && !defined(WII_PLATFORM) && !defined(CTR_PLATFORM) && !defined(PSP)
+	std::lock_guard<std::mutex> lock(g_maxObservedLastPlayedMutex);
+#endif
+	return g_maxObservedLastPlayed;
+}
+
+long_t WorldInfo::nextMonotonicLastPlayed(long_t previous)
+{
+	const long_t now = System::currentTimeMillis();
+	const long_t observed = getMaxObservedLastPlayed();
+	const long_t floorTs = (previous > observed && previous < MAX_SANE_LAST_PLAYED_MS)
+		? previous
+		: observed;
+	const long_t next = (now > floorTs && now < MAX_SANE_LAST_PLAYED_MS)
+		? now
+		: (floorTs + 1);
+	recordObservedLastPlayed(next);
+	return next;
+}
+bool WorldInfo::getThundering() { return thundering; }
+bool WorldInfo::isThundering() { return thundering; }
+void WorldInfo::setThundering(bool flag) { thundering = flag; }
+int_t WorldInfo::getThunderTime() { return thunderTime; }
+void WorldInfo::setThunderTime(int_t i) { thunderTime = i; }
+bool WorldInfo::getRaining() { return raining; }
+bool WorldInfo::isRaining() { return raining; }
+void WorldInfo::setRaining(bool flag) { raining = flag; }
+int_t WorldInfo::getRainTime() { return rainTime; }
+void WorldInfo::setRainTime(int_t i) { rainTime = i; }
+
+
+int_t WorldInfo::getGameType() { return gameType; }
+void WorldInfo::setGameType(int_t gameTypeValue) { gameType = gameTypeValue; }
+bool WorldInfo::isMapFeaturesEnabled() { return mapFeaturesEnabled; }
+bool WorldInfo::isNewFeaturesEnabled() { return newFeaturesEnabled; }
+bool WorldInfo::isHardcoreModeEnabled() { return hardcore; }
+WorldType *WorldInfo::getTerrainType() { return terrainType; }
+void WorldInfo::setTerrainType(WorldType *type) { terrainType = type != nullptr ? type : WorldType::DEFAULT; }
+bool WorldInfo::isLimitedWorld() const { return worldSizeType != 0; }
+void WorldInfo::setLimitedWorld(bool flag)
+{
+	limitedWorld = flag;
+	if (flag && worldSizeType == 0)
+		worldSizeType = 1;
+	else if (!flag)
+		worldSizeType = 0;
+}
+int_t WorldInfo::getWorldSizeType() const { return worldSizeType; }
+void WorldInfo::setWorldSizeType(int_t type)
+{
+	worldSizeType = type;
+	limitedWorld = (worldSizeType != 0);
+}
+int_t WorldInfo::getLimitedWorldMinChunk() const
+{
+	return worldSizeType == 2 ? -27 : -8;
+}
+int_t WorldInfo::getLimitedWorldMaxChunk() const
+{
+	return worldSizeType == 2 ? 26 : 7;
+}
+double WorldInfo::getLimitedWorldBoundary() const
+{
+	return worldSizeType == 2 ? 431.5 : 127.5;
+}
+

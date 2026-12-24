@@ -1,0 +1,13 @@
+TEXTURE PACKS / PAQUETES DE TEXTURAS
+
+ESPANOL
+- Copia aqui archivos .ochpack o .zip compatibles con este port.
+- Los packs .ochpack de PS2 tambien funcionan.
+- No descomprimas el archivo ni cambies su extension.
+- El juego detecta los packs al iniciar o al recargar recursos.
+
+ENGLISH
+- Copy .ochpack or .zip files compatible with this port here.
+- PS2 .ochpack packs also work.
+- Do not extract the file or change its extension.
+- The game detects packs at startup or after reloading resources.

@@ -18,6 +18,7 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <vector>
 
 namespace
 {
@@ -57,6 +58,8 @@ PlatformMutex s_stateMutex;
 std::atomic_bool s_initialized{false};
 std::atomic_bool s_phoneConnected{false};
 VirtualSocket s_sockets[Ps2UsbAoaProto::kMaxSockets];
+std::vector<std::uint8_t> s_rxStream;
+int s_nextSocketId = 0;
 
 bool bindRpcClient(int retries)
 {
@@ -122,6 +125,8 @@ void processIncomingFrame(const Ps2UsbAoaProto::FrameHeader &hdr, const std::uin
         return;
 
     VirtualSocket &sock = s_sockets[hdr.socketId];
+    if (!sock.inUse)
+        return;
     switch (hdr.cmd)
     {
     case Ps2UsbAoaProto::kCmdConnectOk:
@@ -185,17 +190,33 @@ void pumpIncomingOnce()
         std::memcpy(tempBuf, s_rxRpc.data, gotBytes);
     }
 
+    if (s_rxStream.size() + gotBytes > 32768)
+        s_rxStream.clear();
+    s_rxStream.insert(s_rxStream.end(), tempBuf, tempBuf + gotBytes);
+
     std::size_t offset = 0;
-    while (offset + Ps2UsbAoaProto::kHeaderSize <= gotBytes)
+    while (offset + Ps2UsbAoaProto::kHeaderSize <= s_rxStream.size())
     {
+        // Resync to magic "OC" (0x4F, 0x43) if ever misaligned
+        if (s_rxStream[offset] != 0x43 || s_rxStream[offset + 1] != 0x4F)
+        {
+            ++offset;
+            continue;
+        }
         Ps2UsbAoaProto::FrameHeader hdr{};
-        if (!Ps2UsbAoaProto::decodeHeader(tempBuf + offset, gotBytes - offset, hdr))
-            break;
-        if (offset + Ps2UsbAoaProto::kHeaderSize + hdr.length > gotBytes)
-            break;
-        processIncomingFrame(hdr, tempBuf + offset + Ps2UsbAoaProto::kHeaderSize);
-        offset += Ps2UsbAoaProto::kHeaderSize + hdr.length;
+        if (!Ps2UsbAoaProto::decodeHeader(s_rxStream.data() + offset, s_rxStream.size() - offset, hdr))
+        {
+            ++offset;
+            continue;
+        }
+        const std::size_t frameTotal = Ps2UsbAoaProto::kHeaderSize + hdr.length;
+        if (offset + frameTotal > s_rxStream.size())
+            break; // Wait for remaining bytes in next USB transfer
+        processIncomingFrame(hdr, s_rxStream.data() + offset + Ps2UsbAoaProto::kHeaderSize);
+        offset += frameTotal;
     }
+    if (offset > 0)
+        s_rxStream.erase(s_rxStream.begin(), s_rxStream.begin() + static_cast<std::ptrdiff_t>(offset));
 }
 } // namespace
 
@@ -266,8 +287,10 @@ int openSocket(bool isUdp, const std::string &host, std::uint16_t port, int time
     int socketId = -1;
     {
         std::lock_guard<PlatformMutex> guard(s_stateMutex);
-        for (int i = 0; i < static_cast<int>(Ps2UsbAoaProto::kMaxSockets); ++i)
+        constexpr int kMax = static_cast<int>(Ps2UsbAoaProto::kMaxSockets);
+        for (int n = 0; n < kMax; ++n)
         {
+            const int i = (s_nextSocketId + n) % kMax;
             if (!s_sockets[i].inUse)
             {
                 s_sockets[i].inUse = true;
@@ -278,6 +301,7 @@ int openSocket(bool isUdp, const std::string &host, std::uint16_t port, int time
                 s_sockets[i].closing.store(false, std::memory_order_release);
                 s_sockets[i].rxQueue.clear();
                 socketId = i;
+                s_nextSocketId = (i + 1) % kMax;
                 break;
             }
         }

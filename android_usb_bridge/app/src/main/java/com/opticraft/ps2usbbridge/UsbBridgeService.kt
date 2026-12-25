@@ -102,7 +102,8 @@ class UsbBridgeService : Service() {
     }
 
     private fun readUsbLoop() {
-        val buf = ByteArray(1536)
+        val buf = ByteArray(2048)
+        val accum = java.io.ByteArrayOutputStream()
         try {
             while (running.get()) {
                 val input = usbIn ?: break
@@ -111,14 +112,28 @@ class UsbBridgeService : Service() {
                 if (n == 0) continue
                 txBytes.addAndGet(n.toLong())
 
+                accum.write(buf, 0, n)
+                val data = accum.toByteArray()
                 var offset = 0
-                while (offset + BridgeProtocol.HEADER_SIZE <= n) {
-                    val frame = BridgeProtocol.decodeHeader(buf, offset) ?: break
+                while (offset + BridgeProtocol.HEADER_SIZE <= data.size) {
+                    if (data[offset] != 0x43.toByte() || data[offset + 1] != 0x4F.toByte()) {
+                        offset++
+                        continue
+                    }
+                    val frame = BridgeProtocol.decodeHeader(data, offset)
+                    if (frame == null) {
+                        offset++
+                        continue
+                    }
                     val total = BridgeProtocol.HEADER_SIZE + frame.payload.size
-                    if (offset + total > n) break
-                    System.arraycopy(buf, offset + BridgeProtocol.HEADER_SIZE, frame.payload, 0, frame.payload.size)
+                    if (offset + total > data.size) break
+                    System.arraycopy(data, offset + BridgeProtocol.HEADER_SIZE, frame.payload, 0, frame.payload.size)
                     handlePs2Frame(frame)
                     offset += total
+                }
+                accum.reset()
+                if (offset < data.size) {
+                    accum.write(data, offset, data.size - offset)
                 }
             }
         } catch (_: IOException) {
@@ -177,12 +192,12 @@ class UsbBridgeService : Service() {
         try {
             val socket = Socket()
             socket.tcpNoDelay = true
-            socket.connect(InetSocketAddress(host, port), 8000)
+            socket.connect(InetSocketAddress(host, port), 12000)
             tcpSockets[socketId] = socket
             updateSocketCount()
             sendFrame(BridgeProtocol.CMD_CONNECT_OK, socketId)
 
-            val rx = ByteArray(BridgeProtocol.MAX_PAYLOAD_SIZE)
+            val rx = ByteArray(512)
             val stream = socket.getInputStream()
             while (running.get() && !socket.isClosed) {
                 val n = stream.read(rx)
@@ -206,7 +221,7 @@ class UsbBridgeService : Service() {
             updateSocketCount()
             sendFrame(BridgeProtocol.CMD_CONNECT_OK, socketId)
 
-            val rx = ByteArray(BridgeProtocol.MAX_PAYLOAD_SIZE)
+            val rx = ByteArray(512)
             val pkt = DatagramPacket(rx, rx.size)
             while (running.get() && !ds.isClosed) {
                 ds.receive(pkt)

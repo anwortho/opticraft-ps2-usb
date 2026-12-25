@@ -47,7 +47,9 @@ class UsbBridgeService : Service() {
     private val running = AtomicBoolean(false)
     private val pool = Executors.newCachedThreadPool()
 
+    private data class TcpTarget(val host: String, val port: Int, var firstByteChecked: Boolean = false)
     private val tcpSockets = ConcurrentHashMap<Int, Socket>()
+    private val tcpTargets = ConcurrentHashMap<Int, TcpTarget>()
     private val udpSockets = ConcurrentHashMap<Int, DatagramSocket>()
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -163,10 +165,35 @@ class UsbBridgeService : Service() {
                 pool.execute { openUdp(frame.socketId, req.host, req.port) }
             }
             BridgeProtocol.CMD_DATA -> {
-                tcpSockets[frame.socketId]?.let { sock ->
+                val target = tcpTargets[frame.socketId]
+                val sock = tcpSockets[frame.socketId]
+                if (sock != null && target != null && !target.firstByteChecked && frame.payload.isNotEmpty()) {
+                    target.firstByteChecked = true
+                    if (frame.payload[0] == 0xFE.toByte()) {
+                        val payloadCopy = frame.payload.copyOf()
+                        pool.execute {
+                            val nettyReply = Netty189Ping.tryPingAs125Reply(target.host, target.port)
+                            if (nettyReply != null) {
+                                sendFrame(BridgeProtocol.CMD_DATA, frame.socketId, nettyReply)
+                                closeSocket(frame.socketId)
+                                sendFrame(BridgeProtocol.CMD_CLOSE, frame.socketId)
+                            } else {
+                                try {
+                                    sock.getOutputStream().write(payloadCopy)
+                                    sock.getOutputStream().flush()
+                                } catch (_: IOException) {
+                                    closeSocket(frame.socketId)
+                                    sendFrame(BridgeProtocol.CMD_CLOSE, frame.socketId)
+                                }
+                            }
+                        }
+                        return
+                    }
+                }
+                sock?.let { sOut ->
                     try {
-                        sock.getOutputStream().write(frame.payload)
-                        sock.getOutputStream().flush()
+                        sOut.getOutputStream().write(frame.payload)
+                        sOut.getOutputStream().flush()
                     } catch (_: IOException) {
                         closeSocket(frame.socketId)
                         sendFrame(BridgeProtocol.CMD_CLOSE, frame.socketId)
@@ -194,6 +221,7 @@ class UsbBridgeService : Service() {
             socket.tcpNoDelay = true
             socket.connect(InetSocketAddress(host, port), 12000)
             tcpSockets[socketId] = socket
+            tcpTargets[socketId] = TcpTarget(host, port)
             updateSocketCount()
             sendFrame(BridgeProtocol.CMD_CONNECT_OK, socketId)
 
@@ -252,6 +280,7 @@ class UsbBridgeService : Service() {
     }
 
     private fun closeSocket(socketId: Int) {
+        tcpTargets.remove(socketId)
         tcpSockets.remove(socketId)?.let { try { it.close() } catch (_: IOException) {} }
         udpSockets.remove(socketId)?.let { it.close() }
         updateSocketCount()

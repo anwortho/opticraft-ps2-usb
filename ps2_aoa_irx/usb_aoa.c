@@ -47,13 +47,16 @@ static u16 g_bulkOutMaxPkt = 64;
 static volatile u32 g_status = 0;
 
 static int g_ctrlSema = -1;
-static int g_inSema = -1;
-static int g_outSema = -1;
-static int g_ctrlResult = -1;
-static int g_inResult = -1;
-static int g_outResult = -1;
-static int g_inBytes = 0;
-static int g_outBytes = 0;
+static volatile int g_ctrlResult = -1;
+
+/* Non-blocking async Bulk IN / OUT state (never hangs the game!) */
+static volatile int g_rxState = 0; /* 0=idle, 1=reading, 2=data ready */
+static volatile int g_inBytes = 0;
+static volatile int g_inResult = -1;
+
+static volatile int g_txBusy = 0;
+static volatile int g_outBytes = 0;
+static volatile int g_outResult = -1;
 
 static u16 g_aoaProtocol __attribute__((aligned(16)));
 static u8  g_rpcBuf[AOA_RPC_BUF_SIZE] __attribute__((aligned(16)));
@@ -81,8 +84,13 @@ static void bulk_in_callback(int resultCode, int bytes, void *arg)
 {
     (void)arg;
     g_inResult = resultCode;
-    g_inBytes = bytes;
-    SignalSema(g_inSema);
+    if (resultCode == USB_RC_OK && bytes > 0) {
+        g_inBytes = bytes;
+        g_rxState = 2;
+    } else {
+        g_inBytes = 0;
+        g_rxState = 0;
+    }
 }
 
 static void bulk_out_callback(int resultCode, int bytes, void *arg)
@@ -90,7 +98,19 @@ static void bulk_out_callback(int resultCode, int bytes, void *arg)
     (void)arg;
     g_outResult = resultCode;
     g_outBytes = bytes;
-    SignalSema(g_outSema);
+    g_txBusy = 0;
+}
+
+static void start_async_rx(void)
+{
+    int rc;
+    if (!(g_status & AOA_STATUS_CONNECTED) || g_epBulkIn < 0 || g_rxState != 0)
+        return;
+    g_rxState = 1;
+    rc = sceUsbdBulkTransfer(g_epBulkIn, g_rxBuf, AOA_MAX_XFER_SIZE, bulk_in_callback, NULL);
+    if (rc != USB_RC_OK) {
+        g_rxState = 0;
+    }
 }
 
 static int aoa_control_transfer(u8 bmRequestType, u8 bRequest, u16 wValue,
@@ -241,8 +261,11 @@ static int usb_connect(int devId)
     }
 
     g_devId = devId;
+    g_rxState = 0;
+    g_txBusy = 0;
     g_status = AOA_STATUS_CONNECTED;
-    printf("[%s] AOA connected! inMax=%u outMax=%u\n", MODNAME, g_bulkInMaxPkt, g_bulkOutMaxPkt);
+    start_async_rx();
+    printf("[%s] AOA connected (async)! inMax=%u outMax=%u\n", MODNAME, g_bulkInMaxPkt, g_bulkOutMaxPkt);
     return 0;
 }
 
@@ -250,6 +273,8 @@ static int usb_disconnect(int devId)
 {
     if (devId == g_devId) {
         g_status = 0;
+        g_rxState = 0;
+        g_txBusy = 0;
         if (g_epBulkIn >= 0) { sceUsbdClosePipe(g_epBulkIn); g_epBulkIn = -1; }
         if (g_epBulkOut >= 0) { sceUsbdClosePipe(g_epBulkOut); g_epBulkOut = -1; }
         if (g_epCtrl >= 0) { sceUsbdClosePipe(g_epCtrl); g_epCtrl = -1; }
@@ -264,7 +289,7 @@ static sceUsbdLddOps g_aoaDriver = {
     usb_probe,
     usb_connect,
     usb_disconnect,
-    0, 0
+    0, 0, 0
 };
 
 static void *rpc_handler(int cmd, void *buf, int size)
@@ -279,51 +304,61 @@ static void *rpc_handler(int cmd, void *buf, int size)
         return xfer;
 
     case USB_AOA_RPC_SEND_BULK: {
-        int rc;
+        int rc, wait;
         u32 len = xfer->length;
-        if (!(g_status & AOA_STATUS_CONNECTED) || g_epBulkOut < 0 || len == 0 || len > AOA_MAX_XFER_SIZE) {
+        if (!(g_status & AOA_STATUS_CONNECTED) || g_epBulkOut < 0 ||
+            len == 0 || len > AOA_MAX_XFER_SIZE || g_txBusy) {
             xfer->flags = 0;
             xfer->length = 0;
             return xfer;
         }
+        g_txBusy = 1;
+        g_outResult = -1;
+        g_outBytes = 0;
         memcpy(g_txBuf, xfer->data, len);
         rc = sceUsbdBulkTransfer(g_epBulkOut, g_txBuf, (int)len, bulk_out_callback, NULL);
         if (rc != USB_RC_OK) {
+            g_txBusy = 0;
             xfer->flags = 0;
             xfer->length = 0;
             return xfer;
         }
-        WaitSema(g_outSema);
-        xfer->flags = (g_outResult == USB_RC_OK) ? 1 : 0;
-        xfer->length = (g_outResult == USB_RC_OK) ? (u32)g_outBytes : 0;
+        /* Bounded 200 ms wait so the game can NEVER freeze */
+        for (wait = 0; wait < 100 && g_txBusy; ++wait) {
+            DelayThread(2000);
+        }
+        if (!g_txBusy && g_outResult == USB_RC_OK) {
+            xfer->flags = 1;
+            xfer->length = (u32)g_outBytes;
+        } else {
+            xfer->flags = 0;
+            xfer->length = 0;
+        }
         return xfer;
     }
 
     case USB_AOA_RPC_RECV_BULK: {
-        int rc;
-        u32 reqLen = xfer->length;
         if (!(g_status & AOA_STATUS_CONNECTED) || g_epBulkIn < 0) {
             xfer->flags = 0;
             xfer->length = 0;
             return xfer;
         }
-        if (reqLen == 0 || reqLen > AOA_MAX_XFER_SIZE)
-            reqLen = AOA_MAX_XFER_SIZE;
-        rc = sceUsbdBulkTransfer(g_epBulkIn, g_rxBuf, (int)reqLen, bulk_in_callback, NULL);
-        if (rc != USB_RC_OK) {
-            xfer->flags = 0;
-            xfer->length = 0;
+        if (g_rxState == 2 && g_inBytes > 0) {
+            u32 n = (u32)g_inBytes;
+            if (n > AOA_MAX_XFER_SIZE) n = AOA_MAX_XFER_SIZE;
+            memcpy(xfer->data, g_rxBuf, n);
+            xfer->flags = 1;
+            xfer->length = n;
+            g_rxState = 0;
+            start_async_rx();
             return xfer;
         }
-        WaitSema(g_inSema);
-        if (g_inResult == USB_RC_OK && g_inBytes > 0) {
-            memcpy(xfer->data, g_rxBuf, (u32)g_inBytes);
-            xfer->flags = 1;
-            xfer->length = (u32)g_inBytes;
-        } else {
-            xfer->flags = 0;
-            xfer->length = 0;
+        if (g_rxState == 0) {
+            start_async_rx();
         }
+        /* Never block waiting for incoming USB packet */
+        xfer->flags = 0;
+        xfer->length = 0;
         return xfer;
     }
 
@@ -356,9 +391,7 @@ int _start(int argc, char *argv[])
     sema.max = 1;
 
     g_ctrlSema = CreateSema(&sema);
-    g_inSema   = CreateSema(&sema);
-    g_outSema  = CreateSema(&sema);
-    if (g_ctrlSema < 0 || g_inSema < 0 || g_outSema < 0)
+    if (g_ctrlSema < 0)
         return MODULE_NO_RESIDENT_END;
 
     rc = sceUsbdRegisterLdd(&g_aoaDriver);
@@ -375,6 +408,6 @@ int _start(int argc, char *argv[])
         return MODULE_NO_RESIDENT_END;
     StartThread(thid, NULL);
 
-    printf("[%s] Ready on RPC 0x%08X\n", MODNAME, USB_AOA_RPC_ID);
+    printf("[%s] Ready on RPC 0x%08X (async)\n", MODNAME, USB_AOA_RPC_ID);
     return MODULE_RESIDENT_END;
 }

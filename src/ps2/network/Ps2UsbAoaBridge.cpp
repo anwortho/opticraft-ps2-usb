@@ -209,12 +209,15 @@ bool initialize()
     MC_LOG_INFO("network", "[PS2-USB-AOA] Loading usb_aoa.irx\n");
     McLog::flush();
 
-    // Ensure usbd.irx is loaded for disc/HDD boots; on USB boots uLaunchELF's usbd is already resident.
-    (void)Ps2IrxLoader::load("irx/usbd.irx", "host:usbd.irx");
-    const int modId = Ps2IrxLoader::load("irx/usb_aoa.irx", "host:usb_aoa.irx");
+    // Keep uLaunchELF's live usbd.irx untouched on USB boots; load usbd.irx only as fallback.
+    int modId = Ps2IrxLoader::load("irx/usb_aoa.irx", "host:usb_aoa.irx");
+    if (modId < 0) {
+        (void)Ps2IrxLoader::load("irx/usbd.irx", "host:usbd.irx");
+        modId = Ps2IrxLoader::load("irx/usb_aoa.irx", "host:usb_aoa.irx");
+    }
     MC_LOG_INFO("network", "[PS2-USB-AOA] usb_aoa.irx load result=%d\n", modId);
 
-    if (!bindRpcClient(25))
+    if (!bindRpcClient(8))
     {
         MC_LOG_ERROR("network", "[PS2-USB-AOA] Failed to bind SIF RPC 0x%08X\n", kUsbAoaRpcId);
         return false;
@@ -223,7 +226,7 @@ bool initialize()
     s_initialized.store(true, std::memory_order_release);
 
     // Wait briefly for the Redmi 13C / Android phone to re-enumerate in AOA mode.
-    for (int i = 0; i < 40; ++i)
+    for (int i = 0; i < 4; ++i)
     {
         std::uint32_t st = 0;
         {

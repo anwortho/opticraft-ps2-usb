@@ -46,7 +46,7 @@ static u16 g_bulkInMaxPkt = 64;
 static u16 g_bulkOutMaxPkt = 64;
 static volatile u32 g_status = 0;
 
-static int g_ctrlSema = -1;
+static volatile int g_ctrlDone = 0;
 static volatile int g_ctrlResult = -1;
 
 /* Non-blocking async Bulk IN / OUT state (never hangs the game!) */
@@ -77,7 +77,7 @@ static void ctrl_callback(int resultCode, int bytes, void *arg)
     (void)bytes;
     (void)arg;
     g_ctrlResult = resultCode;
-    SignalSema(g_ctrlSema);
+    g_ctrlDone = 1;
 }
 
 static void bulk_in_callback(int resultCode, int bytes, void *arg)
@@ -119,11 +119,14 @@ static int aoa_control_transfer(u8 bmRequestType, u8 bRequest, u16 wValue,
     int rc;
     if (g_epCtrl < 0)
         return -1;
+    g_ctrlDone = 0;
+    g_ctrlResult = -1;
     rc = sceUsbdControlTransfer(g_epCtrl, bmRequestType, bRequest, wValue,
                                 wIndex, wLength, data, ctrl_callback, NULL);
     if (rc != USB_RC_OK)
         return -rc;
-    WaitSema(g_ctrlSema);
+    { int w; for (w = 0; w < 100 && !g_ctrlDone; ++w) DelayThread(5000); }
+    if (!g_ctrlDone) return -1;
     return (g_ctrlResult == USB_RC_OK) ? 0 : -g_ctrlResult;
 }
 
@@ -220,9 +223,11 @@ static int usb_connect(int devId)
     if (g_epCtrl < 0)
         return -1;
 
+    g_ctrlDone = 0;
     rc = sceUsbdSetConfiguration(g_epCtrl, cfgDesc->bConfigurationValue, ctrl_callback, NULL);
-    if (rc == USB_RC_OK)
-        WaitSema(g_ctrlSema);
+    if (rc == USB_RC_OK) {
+        int w; for (w = 0; w < 100 && !g_ctrlDone; ++w) DelayThread(5000);
+    }
 
     g_epBulkIn = -1;
     g_epBulkOut = -1;
@@ -379,20 +384,11 @@ static void rpc_thread(void *arg)
 
 int _start(int argc, char *argv[])
 {
-    iop_sema_t sema;
     iop_thread_t th;
     int thid, rc;
     (void)argc;
     (void)argv;
 
-    sema.attr = 0;
-    sema.option = 0;
-    sema.initial = 0;
-    sema.max = 1;
-
-    g_ctrlSema = CreateSema(&sema);
-    if (g_ctrlSema < 0)
-        return MODULE_NO_RESIDENT_END;
 
     rc = sceUsbdRegisterLdd(&g_aoaDriver);
     if (rc != USB_RC_OK)

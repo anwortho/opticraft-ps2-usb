@@ -37,7 +37,7 @@
     <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="نصيحة لهاتف Redmi 13C:\nمن إعدادات التطبيق اختر (موفّر البطارية → بلا قيود) حتى لا يقطع HyperOS / MIUI الاتصال في الخلفية."
+        android:text="نصائح لجميع هواتف أندرويد (خاصة الأجهزة الضعيفة):\n• اختر وضع USB: نقل الملفات (File transfer).\n• إذا لم يعمل الاتصال تلقائياً، فعّل تصحيح أخطاء USB (USB debugging) من خيارات المطوّر (مع إبقاء خيار انتظار المصحّح Wait for debugger مطفأ).\n• من إعدادات التطبيق اختر (موفّر البطارية → بلا قيود) حتى لا يُغلق الجسر في الخلفية."
         android:textSize="13sp"
         android:gravity="center"
         android:layout_marginTop="28dp" />

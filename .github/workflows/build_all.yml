@@ -18,7 +18,7 @@ jobs:
       - name: Install build tools
         run: apk add --no-cache cmake ninja make bash python3 git
 
-      - name: Fetch required submodules (zlib + stb)
+      - name: Fetch required submodules (zlib + stb + mbedtls)
         run: |
           if [ ! -f external/zlib/contrib/minizip/ioapi.c ]; then
             rm -rf external/zlib
@@ -28,6 +28,44 @@ jobs:
             rm -rf external/stb
             git clone --depth 1 https://github.com/nothings/stb.git external/stb
           fi
+          if [ ! -f external/mbedtls/include/mbedtls/aes.h ]; then
+            rm -rf external/mbedtls
+            git clone --depth 1 --branch v3.6.2 --recurse-submodules --shallow-submodules https://github.com/Mbed-TLS/mbedtls.git external/mbedtls
+          fi
+
+      - name: Enable mbedtls for EncryptionAdapter_189 under USB AOA
+        run: |
+          python3 - << 'PY'
+          from pathlib import Path
+          p = Path("cmake/ps2.cmake")
+          t = p.read_text(encoding="utf-8")
+          old = "if(PS2_ENABLE_NETWORK AND NOT PS2_REMOTE_DEBUG AND NOT PS2_USB_AOA_BRIDGE)"
+          if old in t and "PS2_USB_AOA_MBEDTLS" not in t:
+              extra = """
+          set(PS2_USB_AOA_MBEDTLS OFF)
+          if(PS2_USB_AOA_BRIDGE)
+              set(PS2_USB_AOA_MBEDTLS ON)
+              set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
+              set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
+              set(USE_STATIC_MBEDTLS_LIBRARY ON CACHE BOOL "" FORCE)
+              set(USE_SHARED_MBEDTLS_LIBRARY OFF CACHE BOOL "" FORCE)
+              set(MBEDTLS_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
+              add_subdirectory(external/mbedtls EXCLUDE_FROM_ALL)
+              foreach(_PS2_MBEDTLS_TARGET IN ITEMS mbedcrypto mbedx509 mbedtls)
+                  target_compile_definitions(${_PS2_MBEDTLS_TARGET} PRIVATE MBEDTLS_CONFIG_FILE="OptiCraftConsoleMbedtlsConfig.h")
+                  target_include_directories(${_PS2_MBEDTLS_TARGET} PUBLIC "${CMAKE_SOURCE_DIR}/cmake/mbedtls")
+              endforeach()
+          endif()
+          """
+              t = t.replace("set(PS2_MSAUTH_ACTIVE OFF)", "set(PS2_MSAUTH_ACTIVE OFF)\n" + extra, 1)
+              t = t.replace(
+                  'target_link_libraries(OptiCraft mbedtls mbedx509 mbedcrypto)\nendif()',
+                  'target_link_libraries(OptiCraft mbedtls mbedx509 mbedcrypto)\nendif()\nif(PS2_USB_AOA_MBEDTLS)\n    target_compile_definitions(OptiCraft PRIVATE MBEDTLS_CONFIG_FILE="OptiCraftConsoleMbedtlsConfig.h")\n    target_link_libraries(OptiCraft mbedtls mbedx509 mbedcrypto)\nendif()',
+                  1
+              )
+              p.write_text(t, encoding="utf-8")
+              print("Updated cmake/ps2.cmake OK")
+          PY
 
       - name: Build usb_aoa.irx and OptiCraft.elf
         run: |

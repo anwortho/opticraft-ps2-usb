@@ -16,7 +16,18 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install build tools
-        run: apk add --no-cache cmake ninja make bash python3
+        run: apk add --no-cache cmake ninja make bash python3 git
+
+      - name: Fetch required submodules (zlib + stb)
+        run: |
+          if [ ! -f external/zlib/contrib/minizip/ioapi.c ]; then
+            rm -rf external/zlib
+            git clone --depth 1 https://github.com/madler/zlib.git external/zlib
+          fi
+          if [ ! -f external/stb/stb_image.h ]; then
+            rm -rf external/stb
+            git clone --depth 1 https://github.com/nothings/stb.git external/stb
+          fi
 
       - name: Build usb_aoa.irx and OptiCraft.elf
         run: |

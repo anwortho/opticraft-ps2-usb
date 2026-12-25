@@ -26,7 +26,7 @@ cmake -S . -B build/ps2-usb-aoa-release -G "Unix Makefiles" \
     -DMC_LOG_LEVEL=1
 
 echo "=== [3/3] Building OptiCraft.elf ==="
-cmake --build build/ps2-usb-aoa-release --parallel
+cmake --build build/ps2-usb-aoa-release -j2
 
 echo ""
 echo "Done! Copy bin/ps2/usb/MCBETA/ to mass:/MCBETA/ on your USB flash drive"

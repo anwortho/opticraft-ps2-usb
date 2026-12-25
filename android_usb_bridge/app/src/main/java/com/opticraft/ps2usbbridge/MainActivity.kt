@@ -32,9 +32,9 @@ class MainActivity : AppCompatActivity() {
         override fun run() {
             tvStatus.text = UsbBridgeService.statusText.get()
             tvStats.text = "الاتصالات النشطة: ${UsbBridgeService.activeSockets.get()} | " +
-                "إرسال للإنترنت: ${UsbBridgeService.txBytes.get()} B | " +
-                "استقبال للعبة: ${UsbBridgeService.rxBytes.get()} B"
-            uiHandler.postDelayed(this, 500)
+                "إرسال للإنترنت: ${UsbBridgeService.txBytes.get() / 1024} KB (${UsbBridgeService.txBytes.get()} B) | " +
+                "استقبال للعبة: ${UsbBridgeService.rxBytes.get() / 1024} KB (${UsbBridgeService.rxBytes.get()} B)"
+            uiHandler.postDelayed(this, 200)
         }
     }
 

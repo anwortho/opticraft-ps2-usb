@@ -380,12 +380,13 @@ int recvData(int socketId, char *buffer, int length, int timeoutMs)
                 return 0;
         }
 
-        pumpIncomingOnce();
+        for (int burst = 0; burst < 4; ++burst)
+            pumpIncomingOnce();
 
         if (timeoutMs > 0 && std::chrono::steady_clock::now() >= deadline)
             return -1;
 
-        DelayThread(2000);
+        DelayThread(500);
     }
 }
 

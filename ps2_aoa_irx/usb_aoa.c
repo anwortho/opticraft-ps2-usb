@@ -1,7 +1,7 @@
 #include "irx_imports.h"
 
 #define MODNAME "opticraft_usb_aoa"
-IRX_ID(MODNAME, 1, 0);
+IRX_ID(MODNAME, 1, 1);
 
 #define USB_AOA_RPC_ID         0x004F4301
 #define USB_AOA_RPC_GET_STATUS 0x01
@@ -38,7 +38,10 @@ static const char *g_aoaStrings[6] = {
     "PS2SLIM-001"
 };
 
-static int g_devId = -1;
+static volatile int g_pendingDevId = -1;
+static volatile int g_pendingIsAoa = 0;
+
+static volatile int g_devId = -1;
 static int g_epCtrl = -1;
 static int g_epBulkIn = -1;
 static int g_epBulkOut = -1;
@@ -49,14 +52,14 @@ static volatile u32 g_status = 0;
 static volatile int g_ctrlDone = 0;
 static volatile int g_ctrlResult = -1;
 
-/* Non-blocking async Bulk IN / OUT state (never hangs the game!) */
-static volatile int g_rxState = 0; /* 0=idle, 1=reading, 2=data ready */
-static volatile int g_inBytes = 0;
+static volatile int g_inPending = 0;
+static volatile int g_inDone = 0;
 static volatile int g_inResult = -1;
+static volatile int g_inBytes = 0;
 
-static volatile int g_txBusy = 0;
-static volatile int g_outBytes = 0;
+static volatile int g_outDone = 0;
 static volatile int g_outResult = -1;
+static volatile int g_outBytes = 0;
 
 static u16 g_aoaProtocol __attribute__((aligned(16)));
 static u8  g_rpcBuf[AOA_RPC_BUF_SIZE] __attribute__((aligned(16)));
@@ -84,13 +87,8 @@ static void bulk_in_callback(int resultCode, int bytes, void *arg)
 {
     (void)arg;
     g_inResult = resultCode;
-    if (resultCode == USB_RC_OK && bytes > 0) {
-        g_inBytes = bytes;
-        g_rxState = 2;
-    } else {
-        g_inBytes = 0;
-        g_rxState = 0;
-    }
+    g_inBytes = bytes;
+    g_inDone = 1;
 }
 
 static void bulk_out_callback(int resultCode, int bytes, void *arg)
@@ -98,35 +96,29 @@ static void bulk_out_callback(int resultCode, int bytes, void *arg)
     (void)arg;
     g_outResult = resultCode;
     g_outBytes = bytes;
-    g_txBusy = 0;
-}
-
-static void start_async_rx(void)
-{
-    int rc;
-    if (!(g_status & AOA_STATUS_CONNECTED) || g_epBulkIn < 0 || g_rxState != 0)
-        return;
-    g_rxState = 1;
-    rc = sceUsbdBulkTransfer(g_epBulkIn, g_rxBuf, AOA_MAX_XFER_SIZE, bulk_in_callback, NULL);
-    if (rc != USB_RC_OK) {
-        g_rxState = 0;
-    }
+    g_outDone = 1;
 }
 
 static int aoa_control_transfer(u8 bmRequestType, u8 bRequest, u16 wValue,
                                 u16 wIndex, void *data, u16 wLength)
 {
-    int rc;
+    int rc, w;
     if (g_epCtrl < 0)
         return -1;
+
     g_ctrlDone = 0;
     g_ctrlResult = -1;
     rc = sceUsbdControlTransfer(g_epCtrl, bmRequestType, bRequest, wValue,
                                 wIndex, wLength, data, ctrl_callback, NULL);
     if (rc != USB_RC_OK)
         return -rc;
-    { int w; for (w = 0; w < 100 && !g_ctrlDone; ++w) DelayThread(5000); }
-    if (!g_ctrlDone) return -1;
+
+    for (w = 0; w < 100 && !g_ctrlDone; ++w)
+        DelayThread(10000);
+
+    if (!g_ctrlDone)
+        return -99;
+
     return (g_ctrlResult == USB_RC_OK) ? 0 : -g_ctrlResult;
 }
 
@@ -135,98 +127,101 @@ static int aoa_send_string(u16 index, const char *str)
     u16 len = (u16)(strlen(str) + 1);
     return aoa_control_transfer(
         USB_DIR_OUT | USB_TYPE_VENDOR | USB_RECIP_DEVICE,
-        AOA_REQ_SEND_STRING, 0, index, (void *)str, len);
+        AOA_REQ_SEND_STRING,
+        0,
+        index,
+        (void *)str,
+        len
+    );
 }
 
-static int aoa_negotiate_accessory(int devId)
+static void aoa_arm_bulk_in(void)
+{
+    int rc;
+    if (!(g_status & AOA_STATUS_CONNECTED) || g_epBulkIn < 0 || g_inPending)
+        return;
+
+    g_inDone = 0;
+    g_inResult = -1;
+    g_inBytes = 0;
+    rc = sceUsbdBulkTransfer(g_epBulkIn, g_rxBuf, AOA_MAX_XFER_SIZE,
+                             bulk_in_callback, NULL);
+    if (rc == USB_RC_OK)
+        g_inPending = 1;
+}
+
+static void aoa_negotiate_accessory(int devId)
 {
     int i, rc;
+
     g_epCtrl = sceUsbdOpenPipe(devId, NULL);
     if (g_epCtrl < 0)
-        return -1;
+        return;
 
     g_aoaProtocol = 0;
     rc = aoa_control_transfer(
         USB_DIR_IN | USB_TYPE_VENDOR | USB_RECIP_DEVICE,
-        AOA_REQ_GET_PROTOCOL, 0, 0, &g_aoaProtocol, sizeof(g_aoaProtocol));
+        AOA_REQ_GET_PROTOCOL,
+        0, 0,
+        &g_aoaProtocol, sizeof(g_aoaProtocol)
+    );
     if (rc < 0 || g_aoaProtocol < 1) {
+        printf("[%s] Not AOA device (rc=%d proto=%u)\n", MODNAME, rc, g_aoaProtocol);
         sceUsbdClosePipe(g_epCtrl);
         g_epCtrl = -1;
-        return -1;
+        return;
     }
 
     for (i = 0; i < 6; ++i) {
         rc = aoa_send_string((u16)i, g_aoaStrings[i]);
         if (rc < 0) {
+            printf("[%s] SEND_STRING[%d] failed rc=%d\n", MODNAME, i, rc);
             sceUsbdClosePipe(g_epCtrl);
             g_epCtrl = -1;
-            return -1;
+            return;
         }
     }
 
     g_status = AOA_STATUS_SWITCHING;
     rc = aoa_control_transfer(
         USB_DIR_OUT | USB_TYPE_VENDOR | USB_RECIP_DEVICE,
-        AOA_REQ_START, 0, 0, NULL, 0);
+        AOA_REQ_START,
+        0, 0,
+        NULL, 0
+    );
+
     sceUsbdClosePipe(g_epCtrl);
     g_epCtrl = -1;
-
     if (rc < 0) {
+        printf("[%s] AOA_START failed rc=%d\n", MODNAME, rc);
         g_status = AOA_STATUS_ERROR;
-        return -1;
+    } else {
+        printf("[%s] Switched phone to AOA mode\n", MODNAME);
     }
-    return 0;
 }
 
-static int usb_probe(int devId)
+static void aoa_open_accessory(int devId)
 {
-    UsbDeviceDescriptor *devDesc = (UsbDeviceDescriptor *)sceUsbdScanStaticDescriptor(
-        devId, NULL, USB_DT_DEVICE);
-    UsbInterfaceDescriptor *ifDesc;
-    if (!devDesc)
-        return 0;
-    if (devDesc->bDeviceClass == USB_CLASS_HUB)
-        return 0;
-    if (is_aoa_device(devDesc->idVendor, devDesc->idProduct))
-        return 1;
-    ifDesc = (UsbInterfaceDescriptor *)sceUsbdScanStaticDescriptor(
-        devId, NULL, USB_DT_INTERFACE);
-    if (ifDesc && ifDesc->bInterfaceClass == USB_CLASS_MASS_STORAGE)
-        return 0;
-    if (devDesc->idVendor == 0x2717 || devDesc->idVendor == 0x18D1 ||
-        devDesc->idVendor == 0x04E8 || devDesc->idVendor == 0x22D9 ||
-        devDesc->idVendor == 0x2D95)
-        return 1;
-    return 0;
-}
-
-static int usb_connect(int devId)
-{
-    UsbDeviceDescriptor *devDesc = (UsbDeviceDescriptor *)sceUsbdScanStaticDescriptor(
-        devId, NULL, USB_DT_DEVICE);
-    UsbConfigDescriptor *cfgDesc = (UsbConfigDescriptor *)sceUsbdScanStaticDescriptor(
-        devId, NULL, USB_DT_CONFIG);
+    UsbConfigDescriptor *cfgDesc;
     UsbInterfaceDescriptor *ifDesc;
     UsbEndpointDescriptor *epDesc;
     void *ptr;
-    int rc;
+    int rc, w;
 
-    if (!devDesc || !cfgDesc)
-        return -1;
-    if (!is_aoa_device(devDesc->idVendor, devDesc->idProduct)) {
-        if (g_status & AOA_STATUS_CONNECTED)
-            return -1;
-        return aoa_negotiate_accessory(devId);
-    }
+    cfgDesc = (UsbConfigDescriptor *)sceUsbdScanStaticDescriptor(
+        devId, NULL, USB_DT_CONFIG);
+    if (!cfgDesc)
+        return;
 
     g_epCtrl = sceUsbdOpenPipe(devId, NULL);
     if (g_epCtrl < 0)
-        return -1;
+        return;
 
     g_ctrlDone = 0;
     rc = sceUsbdSetConfiguration(g_epCtrl, cfgDesc->bConfigurationValue, ctrl_callback, NULL);
     if (rc == USB_RC_OK) {
-        int w; for (w = 0; w < 100 && !g_ctrlDone; ++w) DelayThread(5000);
+        for (w = 0; w < 100 && !g_ctrlDone; ++w)
+            DelayThread(10000);
     }
 
     g_epBulkIn = -1;
@@ -236,7 +231,7 @@ static int usb_connect(int devId)
     if (!ifDesc) {
         sceUsbdClosePipe(g_epCtrl);
         g_epCtrl = -1;
-        return -1;
+        return;
     }
 
     ptr = ifDesc;
@@ -245,6 +240,7 @@ static int usb_connect(int devId)
         ptr = epDesc;
         if ((epDesc->bmAttributes & USB_ENDPOINT_XFERTYPE_MASK) != USB_ENDPOINT_XFER_BULK)
             continue;
+
         if ((epDesc->bEndpointAddress & USB_ENDPOINT_DIR_MASK) == USB_DIR_IN && g_epBulkIn < 0) {
             g_epBulkIn = sceUsbdOpenPipe(devId, epDesc);
             g_bulkInMaxPkt = (u16)(epDesc->wMaxPacketSizeLB | (epDesc->wMaxPacketSizeHB << 8));
@@ -262,24 +258,89 @@ static int usb_connect(int devId)
         sceUsbdClosePipe(g_epCtrl);
         g_epBulkIn = g_epBulkOut = g_epCtrl = -1;
         g_status = AOA_STATUS_ERROR;
-        return -1;
+        return;
     }
 
     g_devId = devId;
-    g_rxState = 0;
-    g_txBusy = 0;
+    g_inPending = 0;
+    g_inDone = 0;
     g_status = AOA_STATUS_CONNECTED;
-    start_async_rx();
-    printf("[%s] AOA connected (async)! inMax=%u outMax=%u\n", MODNAME, g_bulkInMaxPkt, g_bulkOutMaxPkt);
+    printf("[%s] AOA connected inMax=%u outMax=%u\n", MODNAME, g_bulkInMaxPkt, g_bulkOutMaxPkt);
+    aoa_arm_bulk_in();
+}
+
+static void aoa_worker_thread(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        if (g_pendingDevId >= 0) {
+            int devId = g_pendingDevId;
+            int isAoa = g_pendingIsAoa;
+            g_pendingDevId = -1;
+
+            /* Give Android USB stack a short moment after connect before control requests */
+            DelayThread(200000);
+            if (isAoa)
+                aoa_open_accessory(devId);
+            else if (!(g_status & AOA_STATUS_CONNECTED))
+                aoa_negotiate_accessory(devId);
+        }
+        DelayThread(50000);
+    }
+}
+
+static int usb_probe(int devId)
+{
+    UsbDeviceDescriptor *devDesc = (UsbDeviceDescriptor *)sceUsbdScanStaticDescriptor(
+        devId, NULL, USB_DT_DEVICE);
+    UsbInterfaceDescriptor *ifDesc;
+    if (!devDesc)
+        return 0;
+
+    if (devDesc->bDeviceClass == USB_CLASS_HUB)
+        return 0;
+
+    if (is_aoa_device(devDesc->idVendor, devDesc->idProduct))
+        return 1;
+
+    ifDesc = (UsbInterfaceDescriptor *)sceUsbdScanStaticDescriptor(
+        devId, NULL, USB_DT_INTERFACE);
+    if (ifDesc && ifDesc->bInterfaceClass == USB_CLASS_MASS_STORAGE)
+        return 0;
+
+    if (devDesc->idVendor == 0x2717 ||
+        devDesc->idVendor == 0x18D1 ||
+        devDesc->idVendor == 0x04E8 ||
+        devDesc->idVendor == 0x22D9 ||
+        devDesc->idVendor == 0x2D95) {
+        return 1;
+    }
+
+    return 0;
+}
+
+static int usb_connect(int devId)
+{
+    UsbDeviceDescriptor *devDesc = (UsbDeviceDescriptor *)sceUsbdScanStaticDescriptor(
+        devId, NULL, USB_DT_DEVICE);
+    if (!devDesc)
+        return -1;
+
+    /* NEVER block inside usbd callback thread; hand off to aoa_worker_thread */
+    g_pendingIsAoa = is_aoa_device(devDesc->idVendor, devDesc->idProduct) ? 1 : 0;
+    g_pendingDevId = devId;
     return 0;
 }
 
 static int usb_disconnect(int devId)
 {
+    if (devId == g_pendingDevId)
+        g_pendingDevId = -1;
+
     if (devId == g_devId) {
         g_status = 0;
-        g_rxState = 0;
-        g_txBusy = 0;
+        g_inPending = 0;
+        g_inDone = 0;
         if (g_epBulkIn >= 0) { sceUsbdClosePipe(g_epBulkIn); g_epBulkIn = -1; }
         if (g_epBulkOut >= 0) { sceUsbdClosePipe(g_epBulkOut); g_epBulkOut = -1; }
         if (g_epCtrl >= 0) { sceUsbdClosePipe(g_epCtrl); g_epCtrl = -1; }
@@ -309,30 +370,27 @@ static void *rpc_handler(int cmd, void *buf, int size)
         return xfer;
 
     case USB_AOA_RPC_SEND_BULK: {
-        int rc, wait;
+        int rc, w;
         u32 len = xfer->length;
-        if (!(g_status & AOA_STATUS_CONNECTED) || g_epBulkOut < 0 ||
-            len == 0 || len > AOA_MAX_XFER_SIZE || g_txBusy) {
+        if (!(g_status & AOA_STATUS_CONNECTED) || g_epBulkOut < 0 || len == 0 || len > AOA_MAX_XFER_SIZE) {
             xfer->flags = 0;
             xfer->length = 0;
             return xfer;
         }
-        g_txBusy = 1;
+        memcpy(g_txBuf, xfer->data, len);
+        g_outDone = 0;
         g_outResult = -1;
         g_outBytes = 0;
-        memcpy(g_txBuf, xfer->data, len);
         rc = sceUsbdBulkTransfer(g_epBulkOut, g_txBuf, (int)len, bulk_out_callback, NULL);
         if (rc != USB_RC_OK) {
-            g_txBusy = 0;
             xfer->flags = 0;
             xfer->length = 0;
             return xfer;
         }
-        /* Bounded 200 ms wait so the game can NEVER freeze */
-        for (wait = 0; wait < 100 && g_txBusy; ++wait) {
-            DelayThread(2000);
-        }
-        if (!g_txBusy && g_outResult == USB_RC_OK) {
+        for (w = 0; w < 40 && !g_outDone; ++w)
+            DelayThread(5000);
+
+        if (g_outDone && g_outResult == USB_RC_OK) {
             xfer->flags = 1;
             xfer->length = (u32)g_outBytes;
         } else {
@@ -348,22 +406,29 @@ static void *rpc_handler(int cmd, void *buf, int size)
             xfer->length = 0;
             return xfer;
         }
-        if (g_rxState == 2 && g_inBytes > 0) {
+        if (!g_inPending) {
+            aoa_arm_bulk_in();
+            xfer->flags = 0;
+            xfer->length = 0;
+            return xfer;
+        }
+        if (!g_inDone) {
+            xfer->flags = 0;
+            xfer->length = 0;
+            return xfer;
+        }
+        g_inPending = 0;
+        if (g_inResult == USB_RC_OK && g_inBytes > 0) {
             u32 n = (u32)g_inBytes;
             if (n > AOA_MAX_XFER_SIZE) n = AOA_MAX_XFER_SIZE;
             memcpy(xfer->data, g_rxBuf, n);
             xfer->flags = 1;
             xfer->length = n;
-            g_rxState = 0;
-            start_async_rx();
-            return xfer;
+        } else {
+            xfer->flags = 0;
+            xfer->length = 0;
         }
-        if (g_rxState == 0) {
-            start_async_rx();
-        }
-        /* Never block waiting for incoming USB packet */
-        xfer->flags = 0;
-        xfer->length = 0;
+        aoa_arm_bulk_in();
         return xfer;
     }
 
@@ -389,13 +454,21 @@ int _start(int argc, char *argv[])
     (void)argc;
     (void)argv;
 
-
     rc = sceUsbdRegisterLdd(&g_aoaDriver);
-    if (rc != USB_RC_OK)
+    if (rc != USB_RC_OK) {
+        printf("[%s] sceUsbdRegisterLdd failed rc=%d\n", MODNAME, rc);
         return MODULE_NO_RESIDENT_END;
+    }
 
     th.attr = TH_C;
     th.option = 0;
+    th.thread = aoa_worker_thread;
+    th.stacksize = 0x1000;
+    th.priority = 0x26;
+    thid = CreateThread(&th);
+    if (thid >= 0)
+        StartThread(thid, NULL);
+
     th.thread = rpc_thread;
     th.stacksize = 0x1000;
     th.priority = 0x24;
@@ -404,6 +477,6 @@ int _start(int argc, char *argv[])
         return MODULE_NO_RESIDENT_END;
     StartThread(thid, NULL);
 
-    printf("[%s] Ready on RPC 0x%08X (async)\n", MODNAME, USB_AOA_RPC_ID);
+    printf("[%s] Loaded v1.1 on SIF RPC 0x%08X\n", MODNAME, USB_AOA_RPC_ID);
     return MODULE_RESIDENT_END;
 }

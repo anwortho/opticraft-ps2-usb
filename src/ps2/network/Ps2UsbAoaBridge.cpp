@@ -417,3 +417,22 @@ void closeSocket(int socketId)
 } // namespace Ps2UsbAoaBridge
 
 #endif // PS2_PLATFORM && PS2_USB_AOA_BRIDGE
+
+#if defined(PS2_PLATFORM) && defined(PS2_USB_AOA_BRIDGE)
+extern "C" int mbedtls_hardware_poll(void *data, unsigned char *output, size_t length,
+                                     size_t *outputLength)
+{
+    (void)data;
+    static std::uint64_t state = 0x9E3779B97F4A7C15ULL;
+    state ^= static_cast<std::uint64_t>(GetThreadId()) * 0xBF58476D1CE4E5B9ULL;
+    state ^= reinterpret_cast<std::uintptr_t>(&state);
+    for (size_t i = 0; i < length; ++i)
+    {
+        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+        output[i] = static_cast<unsigned char>((state >> 32) & 0xFFu);
+    }
+    if (outputLength != nullptr)
+        *outputLength = length;
+    return 0;
+}
+#endif

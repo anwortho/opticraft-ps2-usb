@@ -278,12 +278,14 @@ public:
                                                       static_cast<std::size_t>(length - offset),
                                                       kSocketDontWait));
 #endif
+#ifndef PS2_USB_AOA_BRIDGE
             if (count > 0)
             {
                 sentBytes.fetch_add(static_cast<std::size_t>(count), std::memory_order_relaxed);
                 offset += count;
                 continue;
             }
+#endif
 #ifdef PS2_USB_AOA_BRIDGE
             (void)socketFd;
             return false;

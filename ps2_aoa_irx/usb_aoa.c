@@ -1,72 +1,43 @@
-/*
- * OptiCraft Heritage PS2 — Android Open Accessory (AOA v1) USB Bridge IOP Driver
- *
- * Registers with PS2SDK usbd.irx as a USB Host driver, negotiates AOA v1 mode
- * with an attached Android phone (tested design for Redmi 13C / Android 13-14+),
- * claims Bulk IN/OUT endpoints, and exposes a lightweight SIF RPC server for
- * the Emotion Engine (EE) side of OptiCraft Heritage.
- *
- * Build with PS2SDK IOP toolchain (Makefile included).
- */
-
 #include "irx_imports.h"
 
 #define MODNAME "opticraft_usb_aoa"
 IRX_ID(MODNAME, 1, 0);
 
-/* Shared SIF RPC identifier (must match Ps2UsbAoaBridge.cpp) */
 #define USB_AOA_RPC_ID         0x004F4301
-
-/* RPC function codes */
 #define USB_AOA_RPC_GET_STATUS 0x01
 #define USB_AOA_RPC_SEND_BULK  0x02
 #define USB_AOA_RPC_RECV_BULK  0x03
 
-/* Status bitmask returned by USB_AOA_RPC_GET_STATUS */
 #define AOA_STATUS_CONNECTED   (1 << 0)
 #define AOA_STATUS_SWITCHING   (1 << 1)
 #define AOA_STATUS_ERROR       (1 << 2)
 
-/* Google AOA v1 Vendor / Product IDs */
 #define AOA_VENDOR_ID          0x18D1
 #define AOA_PRODUCT_ID         0x2D00
 #define AOA_PRODUCT_ID_ADB     0x2D01
 
-/* AOA v1 USB Control Requests */
 #define AOA_REQ_GET_PROTOCOL   51
 #define AOA_REQ_SEND_STRING    52
 #define AOA_REQ_START          53
 
-/* AOA string indices */
-#define AOA_STR_MANUFACTURER   0
-#define AOA_STR_MODEL          1
-#define AOA_STR_DESCRIPTION    2
-#define AOA_STR_VERSION        3
-#define AOA_STR_URI            4
-#define AOA_STR_SERIAL         5
-
-/* Bulk packet sizing (bounded for IOP RAM budget) */
 #define AOA_MAX_XFER_SIZE      1536
 #define AOA_RPC_BUF_SIZE       1600
 
-/* Must match EE-side RPC transfer structs (16-byte aligned) */
 typedef struct {
     u32 flags;
     u32 length;
     u8  data[AOA_MAX_XFER_SIZE];
 } aoa_xfer_t;
 
-/* Accessory identity strings (must match android_usb_bridge/res/xml/accessory_filter.xml) */
 static const char *g_aoaStrings[6] = {
-    "OptiCraft",                                  /* Manufacturer */
-    "PS2-USB-Bridge",                             /* Model */
-    "OptiCraft Heritage PS2 USB Internet Bridge", /* Description */
-    "1.0",                                        /* Version */
-    "https://ocheritage.vercel.app",              /* URI */
-    "PS2SLIM-001"                                 /* Serial */
+    "OptiCraft",
+    "PS2-USB-Bridge",
+    "OptiCraft Heritage PS2 USB Internet Bridge",
+    "1.0",
+    "https://ocheritage.vercel.app",
+    "PS2SLIM-001"
 };
 
-/* Global driver state */
 static int g_devId = -1;
 static int g_epCtrl = -1;
 static int g_epBulkIn = -1;
@@ -128,12 +99,10 @@ static int aoa_control_transfer(u8 bmRequestType, u8 bRequest, u16 wValue,
     int rc;
     if (g_epCtrl < 0)
         return -1;
-
     rc = sceUsbdControlTransfer(g_epCtrl, bmRequestType, bRequest, wValue,
                                 wIndex, wLength, data, ctrl_callback, NULL);
     if (rc != USB_RC_OK)
         return -rc;
-
     WaitSema(g_ctrlSema);
     return (g_ctrlResult == USB_RC_OK) ? 0 : -g_ctrlResult;
 }
@@ -143,74 +112,46 @@ static int aoa_send_string(u16 index, const char *str)
     u16 len = (u16)(strlen(str) + 1);
     return aoa_control_transfer(
         USB_DIR_OUT | USB_TYPE_VENDOR | USB_RECIP_DEVICE,
-        AOA_REQ_SEND_STRING,
-        0,
-        index,
-        (void *)str,
-        len
-    );
+        AOA_REQ_SEND_STRING, 0, index, (void *)str, len);
 }
 
 static int aoa_negotiate_accessory(int devId)
 {
-    int i;
-    int rc;
-
+    int i, rc;
     g_epCtrl = sceUsbdOpenPipe(devId, NULL);
-    if (g_epCtrl < 0) {
-        printf("[%s] Failed to open control pipe\n", MODNAME);
+    if (g_epCtrl < 0)
         return -1;
-    }
 
-    /* Step 1: Query AOA protocol version */
     g_aoaProtocol = 0;
     rc = aoa_control_transfer(
         USB_DIR_IN | USB_TYPE_VENDOR | USB_RECIP_DEVICE,
-        AOA_REQ_GET_PROTOCOL,
-        0, 0,
-        &g_aoaProtocol, sizeof(g_aoaProtocol)
-    );
+        AOA_REQ_GET_PROTOCOL, 0, 0, &g_aoaProtocol, sizeof(g_aoaProtocol));
     if (rc < 0 || g_aoaProtocol < 1) {
-        printf("[%s] Device does not report AOA support (rc=%d proto=%u)\n",
-               MODNAME, rc, g_aoaProtocol);
         sceUsbdClosePipe(g_epCtrl);
         g_epCtrl = -1;
         return -1;
     }
 
-    printf("[%s] Android AOA protocol v%u detected, sending identity strings\n",
-           MODNAME, g_aoaProtocol);
-
-    /* Step 2: Send accessory strings */
     for (i = 0; i < 6; ++i) {
         rc = aoa_send_string((u16)i, g_aoaStrings[i]);
         if (rc < 0) {
-            printf("[%s] AOA SEND_STRING[%d] failed rc=%d\n", MODNAME, i, rc);
             sceUsbdClosePipe(g_epCtrl);
             g_epCtrl = -1;
             return -1;
         }
     }
 
-    /* Step 3: Request switch into AOA mode (device will disconnect & re-enumerate) */
     g_status = AOA_STATUS_SWITCHING;
     rc = aoa_control_transfer(
         USB_DIR_OUT | USB_TYPE_VENDOR | USB_RECIP_DEVICE,
-        AOA_REQ_START,
-        0, 0,
-        NULL, 0
-    );
-
+        AOA_REQ_START, 0, 0, NULL, 0);
     sceUsbdClosePipe(g_epCtrl);
     g_epCtrl = -1;
 
     if (rc < 0) {
-        printf("[%s] AOA START failed rc=%d\n", MODNAME, rc);
         g_status = AOA_STATUS_ERROR;
         return -1;
     }
-
-    printf("[%s] Switched phone into AOA accessory mode\n", MODNAME);
     return 0;
 }
 
@@ -218,38 +159,21 @@ static int usb_probe(int devId)
 {
     UsbDeviceDescriptor *devDesc = (UsbDeviceDescriptor *)sceUsbdScanStaticDescriptor(
         devId, NULL, USB_DT_DEVICE);
+    UsbInterfaceDescriptor *ifDesc;
     if (!devDesc)
         return 0;
-
-    /* Ignore USB hubs and mass storage devices (keep user's flash drive untouched!) */
     if (devDesc->bDeviceClass == USB_CLASS_HUB)
         return 0;
-
-    if (is_aoa_device(devDesc->idVendor, devDesc->idProduct)) {
-        printf("[%s] Found device already in AOA mode (%04x:%04x)\n",
-               MODNAME, devDesc->idVendor, devDesc->idProduct);
+    if (is_aoa_device(devDesc->idVendor, devDesc->idProduct))
         return 1;
-    }
-
-    /* Probe composite/MTP/vendor Android phones when not already claimed */
-    UsbInterfaceDescriptor *ifDesc = (UsbInterfaceDescriptor *)sceUsbdScanStaticDescriptor(
+    ifDesc = (UsbInterfaceDescriptor *)sceUsbdScanStaticDescriptor(
         devId, NULL, USB_DT_INTERFACE);
-    if (ifDesc && ifDesc->bInterfaceClass == USB_CLASS_MASS_STORAGE) {
-        /* NEVER touch the USB flash drive used for uLaunchELF/OptiCraft.elf */
+    if (ifDesc && ifDesc->bInterfaceClass == USB_CLASS_MASS_STORAGE)
         return 0;
-    }
-
-    /* Xiaomi/Redmi VID 0x2717, Google 0x18D1, or generic MTP/vendor Android phone */
-    if (devDesc->idVendor == 0x2717 ||
-        devDesc->idVendor == 0x18D1 ||
-        devDesc->idVendor == 0x04E8 || /* Samsung */
-        devDesc->idVendor == 0x22D9 || /* OPPO/Realme */
-        devDesc->idVendor == 0x2D95) { /* Vivo */
-        printf("[%s] Candidate Android device %04x:%04x\n",
-               MODNAME, devDesc->idVendor, devDesc->idProduct);
+    if (devDesc->idVendor == 0x2717 || devDesc->idVendor == 0x18D1 ||
+        devDesc->idVendor == 0x04E8 || devDesc->idVendor == 0x22D9 ||
+        devDesc->idVendor == 0x2D95)
         return 1;
-    }
-
     return 0;
 }
 
@@ -266,15 +190,12 @@ static int usb_connect(int devId)
 
     if (!devDesc || !cfgDesc)
         return -1;
-
-    /* If not yet in AOA accessory mode, negotiate switch and let it re-enumerate */
     if (!is_aoa_device(devDesc->idVendor, devDesc->idProduct)) {
         if (g_status & AOA_STATUS_CONNECTED)
             return -1;
         return aoa_negotiate_accessory(devId);
     }
 
-    /* Select configuration 1 */
     g_epCtrl = sceUsbdOpenPipe(devId, NULL);
     if (g_epCtrl < 0)
         return -1;
@@ -283,7 +204,6 @@ static int usb_connect(int devId)
     if (rc == USB_RC_OK)
         WaitSema(g_ctrlSema);
 
-    /* Find first interface's Bulk IN & Bulk OUT endpoints */
     g_epBulkIn = -1;
     g_epBulkOut = -1;
     ifDesc = (UsbInterfaceDescriptor *)sceUsbdScanStaticDescriptor(
@@ -300,13 +220,10 @@ static int usb_connect(int devId)
         ptr = epDesc;
         if ((epDesc->bmAttributes & USB_ENDPOINT_XFERTYPE_MASK) != USB_ENDPOINT_XFER_BULK)
             continue;
-
-        if ((epDesc->bEndpointAddress & USB_ENDPOINT_DIR_MASK) == USB_DIR_IN &&
-            g_epBulkIn < 0) {
+        if ((epDesc->bEndpointAddress & USB_ENDPOINT_DIR_MASK) == USB_DIR_IN && g_epBulkIn < 0) {
             g_epBulkIn = sceUsbdOpenPipe(devId, epDesc);
             g_bulkInMaxPkt = (u16)(epDesc->wMaxPacketSizeLB | (epDesc->wMaxPacketSizeHB << 8));
-        } else if ((epDesc->bEndpointAddress & USB_ENDPOINT_DIR_MASK) == USB_DIR_OUT &&
-                   g_epBulkOut < 0) {
+        } else if ((epDesc->bEndpointAddress & USB_ENDPOINT_DIR_MASK) == USB_DIR_OUT && g_epBulkOut < 0) {
             g_epBulkOut = sceUsbdOpenPipe(devId, epDesc);
             g_bulkOutMaxPkt = (u16)(epDesc->wMaxPacketSizeLB | (epDesc->wMaxPacketSizeHB << 8));
         }
@@ -315,8 +232,6 @@ static int usb_connect(int devId)
     }
 
     if (g_epBulkIn < 0 || g_epBulkOut < 0) {
-        printf("[%s] Failed to open AOA bulk pipes (in=%d out=%d)\n",
-               MODNAME, g_epBulkIn, g_epBulkOut);
         if (g_epBulkIn >= 0) sceUsbdClosePipe(g_epBulkIn);
         if (g_epBulkOut >= 0) sceUsbdClosePipe(g_epBulkOut);
         sceUsbdClosePipe(g_epCtrl);
@@ -327,16 +242,13 @@ static int usb_connect(int devId)
 
     g_devId = devId;
     g_status = AOA_STATUS_CONNECTED;
-    printf("[%s] AOA bridge connected! inMax=%u outMax=%u\n",
-           MODNAME, g_bulkInMaxPkt, g_bulkOutMaxPkt);
+    printf("[%s] AOA connected! inMax=%u outMax=%u\n", MODNAME, g_bulkInMaxPkt, g_bulkOutMaxPkt);
     return 0;
 }
 
-static int usb_disconnect,
-    0(int devId)
+static int usb_disconnect(int devId)
 {
     if (devId == g_devId) {
-        printf("[%s] AOA device disconnected\n", MODNAME);
         g_status = 0;
         if (g_epBulkIn >= 0) { sceUsbdClosePipe(g_epBulkIn); g_epBulkIn = -1; }
         if (g_epBulkOut >= 0) { sceUsbdClosePipe(g_epBulkOut); g_epBulkOut = -1; }
@@ -352,7 +264,7 @@ static sceUsbdLddOps g_aoaDriver = {
     usb_probe,
     usb_connect,
     usb_disconnect,
-    0
+    0, 0
 };
 
 static void *rpc_handler(int cmd, void *buf, int size)
@@ -375,20 +287,15 @@ static void *rpc_handler(int cmd, void *buf, int size)
             return xfer;
         }
         memcpy(g_txBuf, xfer->data, len);
-        rc = sceUsbdBulkTransfer(g_epBulkOut, g_txBuf, (int)len, NULL, bulk_out_callback, NULL);
+        rc = sceUsbdBulkTransfer(g_epBulkOut, g_txBuf, (int)len, bulk_out_callback, NULL);
         if (rc != USB_RC_OK) {
             xfer->flags = 0;
             xfer->length = 0;
             return xfer;
         }
         WaitSema(g_outSema);
-        if (g_outResult == USB_RC_OK) {
-            xfer->flags = 1;
-            xfer->length = (u32)g_outBytes;
-        } else {
-            xfer->flags = 0;
-            xfer->length = 0;
-        }
+        xfer->flags = (g_outResult == USB_RC_OK) ? 1 : 0;
+        xfer->length = (g_outResult == USB_RC_OK) ? (u32)g_outBytes : 0;
         return xfer;
     }
 
@@ -402,8 +309,7 @@ static void *rpc_handler(int cmd, void *buf, int size)
         }
         if (reqLen == 0 || reqLen > AOA_MAX_XFER_SIZE)
             reqLen = AOA_MAX_XFER_SIZE;
-
-        rc = sceUsbdBulkTransfer(g_epBulkIn, g_rxBuf, (int)reqLen, NULL, bulk_in_callback, NULL);
+        rc = sceUsbdBulkTransfer(g_epBulkIn, g_rxBuf, (int)reqLen, bulk_in_callback, NULL);
         if (rc != USB_RC_OK) {
             xfer->flags = 0;
             xfer->length = 0;
@@ -440,9 +346,7 @@ int _start(int argc, char *argv[])
 {
     iop_sema_t sema;
     iop_thread_t th;
-    int thid;
-    int rc;
-
+    int thid, rc;
     (void)argc;
     (void)argv;
 
@@ -454,16 +358,12 @@ int _start(int argc, char *argv[])
     g_ctrlSema = CreateSema(&sema);
     g_inSema   = CreateSema(&sema);
     g_outSema  = CreateSema(&sema);
-    if (g_ctrlSema < 0 || g_inSema < 0 || g_outSema < 0) {
-        printf("[%s] Failed to create semaphores\n", MODNAME);
+    if (g_ctrlSema < 0 || g_inSema < 0 || g_outSema < 0)
         return MODULE_NO_RESIDENT_END;
-    }
 
     rc = sceUsbdRegisterLdd(&g_aoaDriver);
-    if (rc != USB_RC_OK) {
-        printf("[%s] sceUsbdRegisterLdd failed rc=%d\n", MODNAME, rc);
+    if (rc != USB_RC_OK)
         return MODULE_NO_RESIDENT_END;
-    }
 
     th.attr = TH_C;
     th.option = 0;
@@ -471,12 +371,10 @@ int _start(int argc, char *argv[])
     th.stacksize = 0x1000;
     th.priority = 0x24;
     thid = CreateThread(&th);
-    if (thid < 0) {
-        printf("[%s] Failed to create RPC thread\n", MODNAME);
+    if (thid < 0)
         return MODULE_NO_RESIDENT_END;
-    }
     StartThread(thid, NULL);
 
-    printf("[%s] Loaded and listening on SIF RPC 0x%08X\n", MODNAME, USB_AOA_RPC_ID);
+    printf("[%s] Ready on RPC 0x%08X\n", MODNAME, USB_AOA_RPC_ID);
     return MODULE_RESIDENT_END;
 }

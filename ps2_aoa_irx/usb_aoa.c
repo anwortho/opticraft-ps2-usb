@@ -298,17 +298,17 @@ static int usb_connect(int devId)
     while ((epDesc = (UsbEndpointDescriptor *)sceUsbdScanStaticDescriptor(
                 devId, ptr, USB_DT_ENDPOINT)) != NULL) {
         ptr = epDesc;
-        if ((epDesc->bmAttributes & USB_ENDPOINT_XFER_TYPE_MASK) != USB_ENDPOINT_XFER_BULK)
+        if ((epDesc->bmAttributes & USB_ENDPOINT_XFERTYPE_MASK) != USB_ENDPOINT_XFER_BULK)
             continue;
 
         if ((epDesc->bEndpointAddress & USB_ENDPOINT_DIR_MASK) == USB_DIR_IN &&
             g_epBulkIn < 0) {
             g_epBulkIn = sceUsbdOpenPipe(devId, epDesc);
-            g_bulkInMaxPkt = (u16)(epDesc->wMaxPacketSize0 | (epDesc->wMaxPacketSize1 << 8));
+            g_bulkInMaxPkt = (u16)(epDesc->wMaxPacketSizeLB | (epDesc->wMaxPacketSizeHB << 8));
         } else if ((epDesc->bEndpointAddress & USB_ENDPOINT_DIR_MASK) == USB_DIR_OUT &&
                    g_epBulkOut < 0) {
             g_epBulkOut = sceUsbdOpenPipe(devId, epDesc);
-            g_bulkOutMaxPkt = (u16)(epDesc->wMaxPacketSize0 | (epDesc->wMaxPacketSize1 << 8));
+            g_bulkOutMaxPkt = (u16)(epDesc->wMaxPacketSizeLB | (epDesc->wMaxPacketSizeHB << 8));
         }
         if (g_epBulkIn >= 0 && g_epBulkOut >= 0)
             break;
@@ -332,7 +332,8 @@ static int usb_connect(int devId)
     return 0;
 }
 
-static int usb_disconnect(int devId)
+static int usb_disconnect,
+    0(int devId)
 {
     if (devId == g_devId) {
         printf("[%s] AOA device disconnected\n", MODNAME);
@@ -350,7 +351,8 @@ static sceUsbdLddOps g_aoaDriver = {
     "opticraft_aoa",
     usb_probe,
     usb_connect,
-    usb_disconnect
+    usb_disconnect,
+    0
 };
 
 static void *rpc_handler(int cmd, void *buf, int size)

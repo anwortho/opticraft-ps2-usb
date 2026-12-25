@@ -13,5 +13,6 @@
 #include <thbase.h>
 #include <thsemap.h>
 #include <usbd.h>
+#include <usbd_macro.h>
 
 #endif /* __IRX_IMPORTS_H__ */

@@ -1,5 +1,5 @@
 IOP_BIN = usb_aoa.irx
-IOP_OBJS = usb_aoa.o
+IOP_OBJS = usb_aoa.o imports.o
 
 IOP_CFLAGS += -Wall -Wextra -O2 -fno-builtin
 IOP_LDFLAGS += -s
